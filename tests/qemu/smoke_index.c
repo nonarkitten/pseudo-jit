@@ -31,7 +31,7 @@ int main(void)
     printf("=== PJIT smoke test: every index register in (d8,An,Xn) and (d8,PC,Xn) ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifndef PJIT_TEST_DR
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
 #endif
     emit_opcode_table();
     const uint32_t X = 0x0000F678;                      // the low word is negative: .W and .L differ

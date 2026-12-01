@@ -1,6 +1,6 @@
 /// @file smoke_fuse.c
-/// @brief The native string loops (pjit_fill, fill_fuse_try): MOVE.x (An)+,(Am)+ followed by DBF Dk back to it (any size), or (bytes) by BNE.S back to it, run as a tight ARM
-///        loop. Checked against a plain C model: the copied bytes, both address registers, the counter (low word 0xFFFF, upper word kept), the flags
+/// @brief The string loops: MOVE.x (An)+,(Am)+ followed by DBF Dk back to it (any size), or (bytes) by BNE.S back to it, which the slot cache compacts
+///        (compact_try) and blocks translate. Checked against a plain C model: the copied bytes, both address registers, the counter (low word 0xFFFF, upper word kept), the flags
 ///        (N and Z from the last byte, V and C clear, X untouched), a jump straight into the DBF. The results must be the same whatever translates the loop.
 #include <stdint.h>
 #include "pjit.h"

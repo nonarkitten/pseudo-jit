@@ -301,6 +301,12 @@ def dce(words, live_out_groups):
             if i.sdrop and (fout & af) == 0 and (newword[k] >> 20 & 1):
                 newword[k] = int(newword[k]) & ~(1 << 20)
                 i.fkill = i.fmay = 0  # flag results dead: drop the S bit
+                w = newword[k]
+                if (w & 0x0FF00FFF) == 0x02800000 and (w >> 16 & 15) == (w >> 12 & 15):
+                    keep[k] = False  # what is left, `add rd, rd, #0`, does nothing
+                    live_f[k] = af
+                    live_r[k] = ar
+                    continue
         # transfer
         lf = (af & ~i.fkill) | i.freads | (0)
         lr = (ar & ~(i.writes if not (i.cond < 14) else 0)) | i.reads

@@ -73,7 +73,7 @@ if "C" * 3 not in out:  # not at the ROM prompt: look at the menu (a bare CR is 
         out += read_for(1.0)
     s.write(b"H\r")
     out += read_for(1.5)
-    if ("Load PJIT bundle" in out and "Update the bootloader" in out) or ("Boot PJIT from the flash" in out and "Flash images" in out):
+    if "Boot PJIT from the flash" in out and "Flash images" in out:
         sys.exit("This is already the Buffee bootloader. Nothing to do (update_boot.py replaces it with a newer one).")
     if "Quick-test SPI flash" not in out or "Manage SPI Flash" not in out:
         sys.exit("Unrecognised firmware (menu not seen). Last output: %r" % out[-300:])

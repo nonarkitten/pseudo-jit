@@ -32,7 +32,7 @@ int main(void)
 {
     int bad = 0;
     printf("=== SMC through the translating tiers ===\n");
-    pjit_cache_init(BUFFEE_CACHE_TOP); cpu->trap_exit_mask = 0x8000; emit_opcode_table(); cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+    pjit_cache_init(BUFFEE_CACHE_TOP); cpu->trap_exit_mask = 0x8000; emit_opcode_table(); pjit_translate_from(XLAT_FROM_DEFAULT);
     for (int c = 1; c <= 6; c++) {
         uint32_t sub = c == 2 ? CODE + 0x2000 : CODE + 0x100;
         at(0);

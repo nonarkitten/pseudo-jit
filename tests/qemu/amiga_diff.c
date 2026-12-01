@@ -172,7 +172,7 @@ int main(void)
     pjit_cache_init(0x5F000000u);
     cpu->trap_exit_mask = 0;
     emit_opcode_table();
-    cpu->dr_threshold = 0xFFFFFFFFu;                          /* the interpreter: the hook runs before every instruction */
+    pjit_translate_from(0xFFFFFFFFu);                          /* the interpreter: the hook runs before every instruction */
     pjit_irq_enable(0);
     cpu->prefetch_hook = (uint32_t)pjit_prefetch_diff;
     {   uint8_t *romsec = (uint8_t *)ROMSEC_PHYS;

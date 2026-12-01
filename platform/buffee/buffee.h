@@ -5,9 +5,10 @@
 /* Where the platform keeps itself in the ARM's virtual address space. The guest's 24 address lines repeat the 16 MB space over the whole 4 GB (buffee.c), and
    the platform's own megabytes are the only places where that repetition breaks: a guest pointer whose top byte is one of $1B-$1F (tag bits no known 68000
    software uses: the Mac's handle flags are bits 31-29, address arithmetic gives $01, $FE and $FF) reaches them instead of the 16 MB space. Top down:
-     0x1EF00000-0x1FFFFFFF   the top 17 MB of the DDR (physical 0x9EF00000-0x9FFFFFFF: the slot cache's tags, the slot cache, bootinfo, the PJIT image, MapROM),
-                             at a fixed distance: virtual = physical - BUFFEE_DDR_SHIFT; an image whose bss lies lower in the DDR (bench_dram.ld) is mapped down to it
-     0x1CA00000-0x1CFFFFFF   the write-detection tables, in the DDR right behind the guest's RAM regions
+     0x1F000000-0x1FFFFFFF   the top 16 MB of the DDR, everything PJIT keeps there (physical 0x9F000000-0x9FFFFFFF: the slot cache, the staging megabyte, the
+                             write-detection tables, the request page and bootinfo, the PJIT image, MapROM), at a fixed distance: virtual = physical -
+                             BUFFEE_DDR_SHIFT; an image whose bss lies lower in the DDR (bench_dram.ld) is mapped down to it
+     0x1CA00000              the write-detection tables again (one megabyte: their own window, which the tracking code addresses)
      0x1C900000              the custom chips ($DFxxxx), writable (the guest's own mapping is read-only while writes are traced)
      0x1C000000-0x1C8FFFFF   the SoC's peripherals, one megabyte each, in the order of BUFFEE_IO_SECTIONS
      0x1B000000-0x1BFFFFFF   the Amiga's 16 MB through the GPMC window, domain 0: how an emulated access reaches the bus */
@@ -16,9 +17,11 @@
 #define BUFFEE_IO_VA        0x1C000000
 #define BUFFEE_CHIP_ALIAS   0x1C900000u
 #define BUFFEE_TRK_VA       0x1CA00000u
-#define BUFFEE_TRK_MB       6u
+#define BUFFEE_TRK_MB       1u
+#define BUFFEE_TRK_PHYS     0x9F500000u    // the write-detection tables: up to the request page (0x9F5F0000)
+#define BUFFEE_TRK_MAX      0x000F0000u
 #define BUFFEE_DDR_SHIFT    0x80000000
-#define BUFFEE_DDR_VA       0x1EF00000u    // the lowest megabyte of the DDR mapping (a lower bss extends it: __pjit_ddr_low)
+#define BUFFEE_DDR_VA       0x1F000000u    // the lowest megabyte of the DDR mapping: PJIT's 16 MB (a lower bss extends it: __pjit_ddr_low)
 /* The peripherals' megabytes (physical address >> 20) in the order they are mapped from BUFFEE_IO_VA: boot ROM and OCMC RAM 0x400-0x403, L4_WKUP 0x44E (clocks,
    control module, UART0, GPIO0, I2C0, WDT1), L4_PER 0x480-0x482 (DMTimers, GPIO1-3, INTC), the GPMC's registers 0x500. */
 #define BUFFEE_IO_SECTIONS  0x400, 0x401, 0x402, 0x403, 0x44E, 0x480, 0x481, 0x482, 0x500
@@ -31,7 +34,7 @@
 #include <stdint.h>
 #define BUFFEE_DRAM_GUEST   0x08000000u    // guest address of the DRAM (physical 0x80000000), 128 MB
 #define BUFFEE_DRAM_PHYS    0x80000000u
-#define BUFFEE_CACHE_TOP    BUFFEE_DDR(0x9F400000u)   // pjit_cache_init(): the 4 MB slot cache below it (physical 0x9F000000), its tags under that
+#define BUFFEE_CACHE_TOP    BUFFEE_DDR(0x9F400000u)   // pjit_cache_init(): the 4 MB slot cache below it (physical 0x9F000000)
 #define BUFFEE_IMAGE_PHYS   0x9F600000u    // where the bootloader puts the payload and calls it (the reset vector); linked at BUFFEE_DDR() of it (platform/buffee/pjit_dram.ld)
 #define BUFFEE_BOOTINFO     ((const volatile uint8_t *)BUFFEE_DDR(0x9F5FFF00u))   // bootinfo_t (bootloader/inc/config.h)
 uint32_t buffee_pa(const volatile void *va);   // the physical address of one of the platform's own virtual addresses (the DDR mapping, the write-detection tables)
@@ -44,10 +47,12 @@ void buffee_fc_supervisor(int on);         // FC2 = the guest's S bit (the gener
 uint8_t buffee_iack(unsigned level, int supervisor);   // one interrupt-acknowledge cycle (FC = 111, A3-A1 = level); returns the byte on D7-D0; FC2 restored to `supervisor`
 #define BUFFEE_MAPROM_PHYS  0x9FE00000u    // the 1 MB behind guest $F00000-$FFFFFF (the ROM in its upper half)
 #define BUFFEE_MAPROM       BUFFEE_DDR(BUFFEE_MAPROM_PHYS)   // the same megabyte, to read and write
-#define BUFFEE_STAGE_PHYS   0x9EE00000u    // 1 MB at the top of the guest's pool, never given to a RAM region: an image sent through the control page (control.c) waits here
+#define BUFFEE_STAGE_PHYS   0x9F400000u    // 1 MB of PJIT's 16 MB: an image sent through the control page (control.c) waits here
 #define BUFFEE_STAGE_VA     BUFFEE_DDR(BUFFEE_STAGE_PHYS)
 unsigned buffee_cpu_mhz(void);             // the ARM's clock as the MPU PLL is set now (control_board.c)
 void buffee_clock_changed(void);           // called after the ARM's clock changed (the pace governor's constant follows it); does nothing unless a payload has one
+extern int buffee_verbose;                 // the start-up details are printed: a debug build, a payload started without bootinfo, or the bootloader's boot report on (BOOT_VERBOSE)
+#define buffee_info(...) do { if (buffee_verbose) printf(__VA_ARGS__); } while (0)
 void buffee_smc_report(void);             // write-detection statistics (platform/buffee/buffee.c)
 uint32_t buffee_maprom(uint32_t size);     // copy the Kickstart through the window and map it; returns the sum of its words
 void buffee_sampler_start(uint32_t cycles);   // print the guest PC every `cycles` host cycles (an interrupt on the ARM performance monitor)

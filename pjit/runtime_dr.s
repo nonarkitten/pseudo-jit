@@ -97,7 +97,7 @@
 	.macro	FLUSH_RANGE start, end, tmp
 	bic	\start, \start, #63
 	mov	\tmp, \start
-1:	mcr	p15, 0, \tmp, c7, c10, 1        @ DCCMVAC: clean the line to the point of coherency
+1:	mcr	p15, 0, \tmp, c7, c11, 1        @ DCCMVAU: clean the line to the point of unification (the A8's L2, where the instruction side fetches from)
 	add	\tmp, \tmp, #64
 	cmp	\tmp, \end
 	blo	1b
@@ -130,7 +130,7 @@
 	ldr	\t1, [r5, #CPU_CACHE_BE]
 	sub	\rd, \rd, \t1
 	ldr	\t1, [r5, #CPU_TAGS_BE]
-	lsr	\t2, \rd, #DR_HL_SHIFT_
+	lsr	\t2, \rd, #7                @ the CLE (pjit_cle_tags: a valid CLE carries its line's tag)
 	add	\t1, \t1, \t2, lsl #1
 	ldrh	\t1, [\t1]
 	rev16	\t1, \t1
@@ -160,7 +160,7 @@
 
 @ ---- the router --------------------------------------------------------------
 @ pjit_goto:  r0 = the guest address to continue at; the guest's flags
-@ are live; E=BE. Interpretive below cpu->dr_threshold, otherwise through the cache.
+@ are live; E=BE. Interpretive in a megabyte the translate map (cpu->xlat) marks 0, otherwise through the cache.
 @ The fast path (E=BE, flags live and left alone): the target is a hit if the line's tag is the
 @ target's, the address is even and no interrupt windows are on; the three are folded into one
 @ number (zero = hit) with USAT, and a computed jump picks `bx host` or the slow path. Nothing sets
@@ -191,8 +191,8 @@ pjit_goto:
 	nop
 	bx	r3
 	.endif
-	ldr	r2, [r5, #CPU_TAGS_GOTO]        @ the tags, or an all-miss array while interrupt windows are on (the slow path has them)
-	ubfx	r1, r0, #(DR_SPAN_BITS - DR_LINE_BITS), #DR_LINE_BITS   @ the line
+	ldr	r2, [r5, #CPU_TAGS_GOTO]        @ the CLE tags (pjit_cle_tags), or an all-miss array while interrupt windows are on (the slow path has them)
+	ubfx	r1, r0, #4, #(DR_SPAN_BITS - 4) @ the CLE: 16 guest bytes, 128 host bytes
 	add	r2, r2, r1, lsl #1
 	ldrh	r2, [r2]
 	ubfx	r3, r0, #0, #DR_SPAN_BITS       @ the offset into the cache's span
@@ -248,6 +248,33 @@ pjit_goto_slow:
 	.endif
 	.global	pjit_goto_parked
 pjit_goto_parked:                       @ (E=LE, flags parked) r0 = the target
+	.ifdef	PJIT_RTRACE
+	@ debug (PJIT_RTRACE): every target the slow path sees goes into the trace ring (pjit_trace) as {target | bit 31, the caller's lr}, big-endian like the
+	@ interpreter's entries (PJIT_ITRACE), and freezes with them (pjit_trace_frz): the ring shows how translated code reached an address
+	.weak	pjit_trace
+	.weak	pjit_trace_pos
+	.weak	pjit_trace_frz
+	movw	r2, #:lower16:pjit_trace_pos
+	movt	r2, #:upper16:pjit_trace_pos
+	ldr	r1, [r2]
+	rev	r1, r1
+	movw	r3, #:lower16:pjit_trace
+	movt	r3, #:upper16:pjit_trace
+	orr	r4, r0, #0x80000000
+	rev	r4, r4
+	str	r4, [r3, r1]
+	add	r1, r1, #4
+	rev	r4, lr
+	str	r4, [r3, r1]
+	add	r1, r1, #4
+	movw	r4, #:lower16:pjit_trace_frz
+	movt	r4, #:upper16:pjit_trace_frz
+	ldrb	r4, [r4]
+	sub	r1, r1, r4
+	bic	r1, r1, #0x80000
+	rev	r1, r1
+	str	r1, [r2]
+	.endif
 	.ifdef	PJIT_TIER
 	ldr	r1, [r5, #CPU_FLUSH_REQ]        @ a guest write hit translated code (pjit_post_flush): both tiers are flushed by the block router, on its private stack, and it comes back here
 	cmp	r1, #0
@@ -288,18 +315,12 @@ pjit_goto_parked:                       @ (E=LE, flags parked) r0 = the target
 9:
 	tst	r0, #1
 	bne	pjit_goto_odd
-	ldr	r1, [r5, #CPU_DR_THRESHOLD]
-	cmp	r0, r1
-	blo	pjit_goto_interp
-	ldr	r2, [r5, #CPU_XLAT]             @ the platform's map of the megabytes that are translated (none: everything above the threshold is)
-	cmp	r2, #0
-	beq	2f
+	ldr	r2, [r5, #CPU_XLAT]             @ the translate map: a megabyte whose entry is 0 is interpreted
 	lsr	r1, r0, #20
 	add	r2, r2, r1, lsl #1
 	ldrh	r2, [r2]
 	cmp	r2, #0
 	beq	pjit_goto_interp
-2:
 	ldr	r2, [r5, #CPU_TAGS]
 	lsl	r1, r0, #(32 - DR_SPAN_BITS)    @ (0xFFF is not an ARM immediate: two shifts instead)
 	lsr	r1, r1, #(32 - DR_LINE_BITS)    @ r1 = the line: guest bits 18:7
@@ -313,6 +334,11 @@ pjit_goto_hit:
 	lsl	r1, r0, #(32 - DR_SPAN_BITS)
 	lsr	r1, r1, #(32 - DR_SPAN_BITS - 3)    @ (guest & (2^19 - 1)) << 3
 	add	r2, r2, r1
+	mov	r1, r2
+	bl	cle_validate_nf                 @ the line is this address's; its CLE may not have been entered yet
+	ldr	r1, [r5, #CPU_SCRATCH]
+	cmp	r1, #0
+	bne	pjit_goto_fill                  @ it was not: translate the target now (the fill flushes the CLE with what it writes)
 	.ifdef	PJIT_TIER
 	UNMASK	r0, r3
 	.endif
@@ -376,6 +402,19 @@ pjit_goto_promote_r1:                   @ r0 = target, r1 = 1 when it had a bloc
 	.endif
 
 pjit_goto_miss:                         @ r0 = target, r1 = line, r3 = tag: claim the line
+	ldrh	r2, [r0]                        @ a jump-table vector (JMP abs.L: a library's) is followed, never translated: translating it would write-protect the page, and the
+	movw	r4, #0xF94E                     @ library's data beside it would fault on every write; read every time, a vector SetFunction patches needs nothing. (0x4EF9 read
+	cmp	r2, r4                          @ little-endian; r4 is free: D0 is parked)
+	bne	1f
+	ldrh	r2, [r0, #2]
+	ldrh	r4, [r0, #4]
+	rev16	r2, r2
+	rev16	r4, r4
+	orr	r2, r4, r2, lsl #16             @ the vector's target
+	cmp	r2, r0
+	movne	r0, r2                          @ (a vector to itself is translated: the guest loops there, and the router polls for interrupts)
+	bne	pjit_goto_parked
+1:
 	str	r0, [r5, #CPU_SPILL]
 	.ifdef	PJIT_TIER
 	ldr	r2, [r5, #CPU_CODEBITS]         @ write detection (pjit_platform_code): a 128-byte line that is not registered yet is announced to the platform before its first translation
@@ -438,11 +477,20 @@ claim_line:
 	ldr	r2, [r5, #CPU_TAGS]
 	add	r1, r4, #LK_LIST
 	movw	r3, #0xFFFF
-1:	ldrh	lr, [r1], #2                    @ pass 1: the tags of the lines that hold links
-	add	lr, r2, lr, lsl #1
-	strh	r3, [lr]
+	str	r4, [r5, #CPU_SCRATCH]          @ (r4 = the links; the loop needs it as a scratch)
+1:	ldrh	lr, [r1], #2                    @ pass 1: the tags of the lines that hold links, and their CLEs'
+	add	r4, r2, lr, lsl #1
+	strh	r3, [r4]
+	movw	r4, #:lower16:pjit_cle_tags
+	movt	r4, #:upper16:pjit_cle_tags
+	add	r4, r4, lr, lsl #6              @ 32 CLE tags per line
+	mvn	lr, #0
+	.rept	16
+	str	lr, [r4], #4
+	.endr
 	subs	r0, r0, #1
 	bne	1b
+	ldr	r4, [r5, #CPU_SCRATCH]
 	ldr	r0, [r4, #LK_COUNT]
 	add	r1, r4, #LK_LIST
 	mov	r2, #0
@@ -461,26 +509,16 @@ claim_line:
 	ldr	r2, [r5, #CPU_TAGS]
 	add	r2, r2, r1, lsl #1
 	strh	r3, [r2]
-	ldr	r2, [r5, #CPU_CACHE_DATA]
-	add	r2, r2, r1, lsl #DR_HL_SHIFT_      @ the line's host base
-	str	r2, [r5, #(CPU_SPILL + 4)]
-	movw	r1, #:lower16:pjit_fill
-	movt	r1, #:upper16:pjit_fill
-	sub	r3, r1, r2
-	sub	r3, r3, #8
-	asr	r3, r3, #2                      @ the first word's `bl` offset, in words
-	add	r1, r2, #(1 << DR_HL_SHIFT_)
-5:	bic	r0, r3, #0xFF000000             @ every word becomes `bl pjit_fill`
-	orr	r0, r0, #0xEB000000
+	movw	r2, #:lower16:pjit_cle_tags     @ none of its CLEs is valid: each becomes `bl pjit_fill` words when something first enters it (cle_validate)
+	movt	r2, #:upper16:pjit_cle_tags
+	add	r2, r2, r1, lsl #6
+	mvn	r0, #0
+	.rept	16
 	str	r0, [r2], #4
-	sub	r3, r3, #1                      @ the next word is 4 bytes further on
-	cmp	r2, r1
-	bne	5b
-	ldr	r2, [r5, #(CPU_SPILL + 4)]
-	add	r1, r2, #(1 << DR_HL_SHIFT_)
-	FLUSH_RANGE r2, r1, r3
+	.endr
 	ldr	lr, [r5, #S_CLR]
 	bx	lr
+
 
 @ A direct link to a known guest address: r1 = the target; returns r1 = the host address of its slot, or 0
 @ if it cannot be linked (below the cache threshold, odd, interrupt windows on, or its line holds another
@@ -491,20 +529,18 @@ fill_link:
 	str	r0, [r5, #S_LK0]
 	str	r2, [r5, #S_LK1]
 	str	r1, [r5, #S_LKT]
-	ldr	r3, [r5, #CPU_DR_THRESHOLD]
-	cmp	r1, r3
-	blo	9f
 	ldr	r3, [r5, #CPU_XLAT]             @ (see pjit_goto_slow: only a translated megabyte gets linked)
-	cmp	r3, #0
-	beq	2f
 	lsr	r4, r1, #20
 	add	r3, r3, r4, lsl #1
 	ldrh	r3, [r3]
 	cmp	r3, #0
 	beq	9f
-2:
 	tst	r1, #1
 	bne	9f
+	ldrh	r3, [r1]                        @ a jump-table vector (JMP abs.L) is never linked to: the router follows it (pjit_goto_miss)
+	movw	r4, #0xF94E
+	cmp	r3, r4
+	beq	9f
 	ldr	r3, [r5, #CPU_IRQ_WINDOWS]
 	cmp	r3, #0
 	bne	9f
@@ -535,6 +571,28 @@ fill_link:
 	ldr	lr, [r5, #S_CLAIMED]
 	cmp	lr, #0
 	bne	7f                              @ a second claim in one translation: stop here, this instruction is translated by the next fill
+	.ifdef	PJIT_TIER
+	ldr	r2, [r5, #CPU_CODEBITS]         @ write detection: a free line is claimed for a link only in a page the platform already watches (pjit_goto_miss
+	cmp	r2, #0                          @ announces one); otherwise the router claims it on its first entry and announces it, or the page's writes would go unseen
+	beq	4f
+	ldr	r1, [r5, #S_LKT]
+	ldr	r4, [r5, #CPU_XLAT]
+	lsr	lr, r1, #20
+	add	r4, r4, lr, lsl #1
+	ldrh	r4, [r4]                        @ 1 + the tracked megabyte (0: not tracked)
+	cmp	r4, #0
+	beq	4f
+	sub	r4, r4, #1
+	lsl	r4, r4, #20
+	bfi	r4, r1, #0, #20                 @ the tracked offset of the target
+	lsr	lr, r4, #12
+	ldr	r2, [r2, lr, lsl #2]            @ the bitmap word of its 4 KB
+	ubfx	lr, r4, #7, #5
+	lsr	r2, r2, lr
+	tst	r2, #1
+	beq	9f
+4:
+	.endif
 	mov	r1, r0
 	bl	claim_line
 	mov	r3, #1
@@ -563,6 +621,7 @@ fill_link:
 	lsr	r1, r1, #(32 - DR_SPAN_BITS - 3)
 	ldr	r3, [r5, #CPU_CACHE_DATA]
 	add	r1, r1, r3                      @ the target's first slot word
+	bl	cle_validate
 	b	8f
 7:	ldr	r0, [r5, #S_START]              @ (nothing of this instruction has been written: its slots are still cold `bl pjit_fill` words)
 	b	fill_done
@@ -581,6 +640,72 @@ pjit_resume:
 	b	pjit_goto
 
 	.section	.text.cold,"ax",%progbits         @ the translator (not hot: its size must not move the cores below, whose placement matters to the branch predictor)
+pjit_goto_fill:                         @ (E=LE, parked) r2 = the target's slot, in a CLE that has just become `bl pjit_fill` words: the fill, as if that word had run
+	.ifdef	PJIT_TIER
+	UNMASK	r0, r3
+	.endif
+	mov	r0, r2
+	b	fill_entered
+
+@ Makes the CLE (eight slots, 128 host bytes) that holds host address r1 enterable: unless it carries its line's tag already, its 32 words become `bl pjit_fill`
+@ (cleaned and invalidated) and it takes the line's tag in pjit_cle_tags, which the router's fast path and pjit_rts_fast read. Its line must be claimed.
+@ Everything that can lead into a CLE validates it first: the router's hit, a fill for the CLE after its own (fall-through, the entered instruction's spill),
+@ a branch within the line and a link. E=LE. Preserves r0-r4; uses S_FZ1-S_FZ5; leaves cpu->scratch = 1 if it wrote the CLE, else 0.
+cle_validate:
+	str	r4, [r5, #S_FZ5]
+	mov	r4, #1                          @ (flush it)
+	b	1f
+cle_validate_nf:                        @ the same without the flush: pjit_fill's entry, whose fill_done flushes the CLE with what it wrote
+	str	r4, [r5, #S_FZ5]
+	mov	r4, #0
+1:	str	r0, [r5, #S_FZ1]
+	str	r1, [r5, #S_FZ2]
+	str	r2, [r5, #S_FZ3]
+	str	r3, [r5, #S_FZ4]
+	str	r4, [r5, #CPU_SCRATCH]
+	ldr	r3, [r5, #CPU_CACHE_DATA]
+	sub	r1, r1, r3
+	lsr	r0, r1, #7                      @ the CLE
+	lsr	r1, r1, #DR_HL_SHIFT_           @ its line
+	ldr	r2, [r5, #CPU_TAGS]
+	add	r2, r2, r1, lsl #1
+	ldrh	r2, [r2]                        @ the line's tag
+	movw	r4, #:lower16:pjit_cle_tags
+	movt	r4, #:upper16:pjit_cle_tags
+	add	r4, r4, r0, lsl #1
+	ldrh	r1, [r4]
+	cmp	r1, r2
+	beq	9f
+	strh	r2, [r4]
+	add	r2, r3, r0, lsl #7              @ the CLE's first word
+	movw	r1, #:lower16:pjit_fill
+	movt	r1, #:upper16:pjit_fill
+	sub	r1, r1, r2
+	sub	r1, r1, #8
+	asr	r1, r1, #2                      @ its `bl` offset, in words
+	add	r4, r2, #128
+2:	bic	r0, r1, #0xFF000000
+	orr	r0, r0, #0xEB000000
+	str	r0, [r2], #4
+	sub	r1, r1, #1
+	cmp	r2, r4
+	bne	2b
+	ldr	r0, [r5, #CPU_SCRATCH]
+	cmp	r0, #0
+	beq	8f
+	sub	r2, r2, #128
+	FLUSH_RANGE r2, r4, r3
+8:	mov	r0, #1                          @ cpu->scratch = 1: it was written
+	b	7f
+9:	mov	r0, #0                          @ ... 0: it was valid already
+7:	str	r0, [r5, #CPU_SCRATCH]
+	ldr	r0, [r5, #S_FZ1]
+	ldr	r1, [r5, #S_FZ2]
+	ldr	r2, [r5, #S_FZ3]
+	ldr	r3, [r5, #S_FZ4]
+	ldr	r4, [r5, #S_FZ5]
+	bx	lr
+
 @ ---- the fill routine ---------------------------------------------------------
 @ Entered by `bl` from a cold word: lr = that word + 4, E=BE, flags live; r0-r4 are
 @ free (they are scratch between guest instructions), r5-r13 are not.
@@ -593,10 +718,17 @@ pjit_fill:
 	.ifdef	PJIT_PIN_D0
 	PARK_LE	r1                              @ D0 (r4) into cpu->d0: the translator uses r4 as scratch
 	.endif
+	sub	r0, lr, #4                      @ r0 = H: the cold word, a slot's first word
+fill_entered:                           @ (E=LE, the guest's flags and D0 parked) r0 = H; the router comes in here for a CLE it has just made valid
 	mov	r1, #0
 	str	r1, [r5, #S_CLAIMED]
-	sub	r0, lr, #4                      @ r0 = H: the cold word, a slot's first word
 	str	r0, [r5, #S_H]
+	add	r1, r0, #128
+	bic	r1, r1, #127                    @ the next CLE: the fill may fall through into it, or the entered instruction spill into it
+	eor	r2, r1, r0
+	lsr	r2, r2, #DR_HL_SHIFT_
+	cmp	r2, #0
+	bleq	cle_validate_nf                 @ (unless it is the next line's; fill_done flushes it with the rest)
 	mov	r1, #0
 	str	r1, [r5, #S_DONE]
 	str	r1, [r5, #S_OP]                 @ (the previous instruction's opcode, looked at by fill_next: none yet)
@@ -649,8 +781,9 @@ pjit_fill:
 	str	r1, [r5, #S_END]
 	@ ---- is this line near an instruction that reads X? In an X_LAZY build the pure X producers (ADD, SUB, ...) do not save X; a line, and the
 	@ one after it, that holds an ADDX / SUBX / NEGX / ROXd / ABCD / SBCD / NBCD / MOVE from SR is translated from the exact twins of those
-	@ sequences instead (ot_x / inl_x; in an exact build they are copies, so this only costs the scan). The answer is kept per line (xexact:
-	@ 0 = not looked at, 1 = lazy, 2 = exact) until the line changes owner (claim_line).
+	@ sequences instead (ot_x / inl_x). The answer is kept per line (xexact: 0 = not looked at, 1 = lazy, 2 = exact) until the line changes
+	@ owner (claim_line). An exact build (the default) has nothing to choose: no scan, the plain tables.
+	.ifdef	PJIT_X_LAZY
 	ldr	r1, [r5, #CPU_CACHE_DATA]
 	sub	r1, r0, r1
 	lsr	r1, r1, #DR_HL_SHIFT_           @ the line
@@ -706,6 +839,11 @@ pjit_fill:
 	movteq	r1, #:upper16:(ARENA_INLX - ARENA_INL)
 	str	r3, [r5, #S_XOT]
 	str	r1, [r5, #S_XINL]
+	.else
+	mov	r1, #0
+	str	r1, [r5, #S_XOT]
+	str	r1, [r5, #S_XINL]
+	.endif
 					@ r0 = host write cursor, r2 = guest read cursor
 
 fill_next:
@@ -925,6 +1063,9 @@ fill_bcc:
 	sub	r1, r1, r4                      @ target - here, in guest bytes: 4 host bytes each
 	mov	r3, r1                          @ (kept: <= 0 means a backward branch)
 	add	r4, r0, r1, lsl #3              @ the target slot's first word (8 host bytes per guest byte)
+	mov	r1, r4
+	bl	cle_validate
+	mov	r1, r3
 fill_b_host:
 	str	r3, [r5, #S_T]                  @ (the displacement in bytes, for the loop compactor: <= 0 is a backward branch)
 	sub	r1, r4, r0
@@ -1057,6 +1198,7 @@ fill_dbf:
 	strlo	r1, [r5, #S_LOOPT]              @ a backward DBF: the loop compactor's
 	sub	r1, r1, r4
 	add	r1, r0, r1, lsl #3              @ the target slot's first word (host)
+	bl	cle_validate
 	mov	lr, r1                          @ (kept for the branch)
 	and	r3, r3, #7
 	.ifdef	PJIT_PIN_D0
@@ -2722,10 +2864,14 @@ fill_skip:                              @ an untranslatable instruction: leave i
 
 fill_done:
 	ldr	r1, [r5, #S_H]
-	cmp	r0, r1
-	bls	fill_nothing                    @ nothing was written
-	FLUSH_RANGE r1, r0, r3
-fill_nothing:
+	bic	r1, r1, #127                    @ H's CLE, from its first word: the router may have made it valid without flushing it (pjit_goto_hit) and entered it after that word
+	add	r3, r1, #128                    @ the next CLE: in the same line, pjit_fill made it valid without flushing it (one flush for all)
+	eor	r4, r3, r1
+	lsrs	r4, r4, #DR_HL_SHIFT_
+	addeq	r3, r3, #128
+	cmp	r3, r0
+	movlo	r3, r0                          @ r3 = the end of what was written, or of the CLEs made valid
+	FLUSH_RANGE r1, r3, r4
 	ldr	r1, [r5, #S_DONE]
 	cmp	r1, #0
 	beq	fill_fallback
@@ -3074,7 +3220,7 @@ pjit_d_bcount:
 	.global	pjit_rts_fast
 pjit_rts_fast:
 	ldr	r2, [r5, #CPU_TAGS_GOTO]
-	ubfx	r1, r0, #(DR_SPAN_BITS - DR_LINE_BITS), #DR_LINE_BITS
+	ubfx	r1, r0, #4, #(DR_SPAN_BITS - 4) @ the CLE
 	add	r2, r2, r1, lsl #1
 	ldrh	r2, [r2]
 	ubfx	r3, r0, #0, #DR_SPAN_BITS

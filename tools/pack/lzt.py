@@ -69,7 +69,12 @@ def bundle(parts, level=12):
     ents, blobs = [], []
     for p in parts:
         off, raw = p[0], p[1]
-        sl, size, blk = pack_part(raw, level, p[2] if len(p) > 2 else None)
+        force = p[2] if len(p) > 2 else None
+        if off % 16:
+            # the untranspose (pjit/lzt.s) stores to the part's address with 16-byte alignment: a part that starts elsewhere is stored plain
+            assert force in (None, 0), "byte planes need a part that starts on 16 bytes (offset %#x)" % off
+            force = 0
+        sl, size, blk = pack_part(raw, level, force)
         ents.append(struct.pack("<IIII", off, size, len(blk), sl))
         blobs.append(blk + bytes(-len(blk) % 4))
     return b"LZTB" + struct.pack("<I", len(parts)) + b"".join(ents) + b"".join(blobs)

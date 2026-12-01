@@ -6,6 +6,7 @@
 #define RUNS_B 3000
 #define SAMPLE_EVENT 0x11
 #define SAMPLE_N 1024
+#define DUMP_RING 0x2400
 #include "sampler.h"
 #define SAMPLE 1
 #include "smoke_dhrystone.c"

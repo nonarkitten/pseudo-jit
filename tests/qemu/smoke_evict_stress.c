@@ -74,9 +74,9 @@ int main(void)
     for (int i = 0; i < CALLS; i++) table[i] = __builtin_bswap32(table[i]);
 
     uint32_t a1, a2, b1, b2;
-    cpu->dr_threshold = 0xFFFFFFFFu;                                     // the interpreter
+    pjit_translate_from(0xFFFFFFFFu);                                     // the interpreter
     run(M, &a1, &a2);
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT;                            // the cache
+    pjit_translate_from(XLAT_FROM_DEFAULT);                            // the cache
     pjit_cache_flush();
     run(M, &b1, &b2);
     int bad = a1 != b1 || a2 != b2;
@@ -109,8 +109,8 @@ int main(void)
             w16(q, 0x6A00); w16(q + 2, (uint16_t)(lp - (q + 2))); q += 4;      //       BPL.W loop
             w16(q, 0x4E4F);                                                    // TRAP #15
             uint32_t j1, j2, k1, k2;
-            pjit_cache_flush(); cpu->dr_threshold = 0xFFFFFFFFu; run(M2, &j1, &j2); printf("  round %d: interpreter done D1 %08X\n", round, j1);
-            cpu->dr_threshold = DR_THRESHOLD_DEFAULT; pjit_cache_flush(); printf("  round %d: cache run...\n", round); run(M2, &k1, &k2);
+            pjit_cache_flush(); pjit_translate_from(0xFFFFFFFFu); run(M2, &j1, &j2); printf("  round %d: interpreter done D1 %08X\n", round, j1);
+            pjit_translate_from(XLAT_FROM_DEFAULT); pjit_cache_flush(); printf("  round %d: cache run...\n", round); run(M2, &k1, &k2);
             int b2 = j1 != k1 || j2 != k2;
             run(M2, &k1, &k2); b2 |= j1 != k1 || j2 != k2;                     // and again with the cache as it is
             printf("jump table round %d: interpreter D1 %08X D2 %08X; cache D1 %08X D2 %08X: %s\n", round, j1, j2, k1, k2, b2 ? "FAIL" : "PASS");

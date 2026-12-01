@@ -59,7 +59,7 @@ int main(void)
     CP15TlbInvalidate(); CP15MMUEnable();
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifndef PJIT_TEST_DR
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
 #endif
     emit_opcode_table();
     static const int disps[] = { 8, -12, 100, -100, 0x7C };

@@ -4,10 +4,12 @@ the Amiga's drive. For each configuration the region list is set through the boo
 page (4, 4, the value, 0, y: saved), then N cycles of: J-Link reset, wait for the payload to start, wait WAIT seconds, ESC
 x3, read the report and judge it. The original configuration is restored at the end.
   soak.py out_prefix [--cycles 100] [--wait 12] [--configs 8,4,2,1,0 (MB of host DRAM at $200000, or region strings such as 200000/8BIF)] [--final 0]
+--configs - (and --final -) keeps the stored settings: nothing is written to the EEPROM. Reports are judged by report_check.py.
 Files: <out>.log (one line per cycle), <out>.flags.txt (full reports of every flagged cycle)."""
 
 import subprocess, time, re, os, argparse
 from uart import add_port_argument, default_port, open_port
+import report_check
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out")
@@ -100,38 +102,25 @@ def cycle(i, expect_mb):
     rep += s.read(20000).decode("latin1")
     full = buf + rep
     el = time.time() - started
-    f = ""
-    m = re.search(r"LIVE: (\d+) exceptions delivered", rep)
-    if not m:
-        return "no LIVE line", full, None
-    n = int(m.group(1))
-    rate = n / el
-    mem = re.search(r"\[MEM\] (\d+) MB of guest RAM", buf)
-    if expect_mb is not None and (mem is None or int(mem.group(1)) != expect_mb):
-        f += " MEM(%s != %s)" % (mem.group(1) if mem else "none", expect_mb)
-    if "[ABT]" in rep or "FATAL" in rep:
-        f += " FATAL"
-    if not re.search(r"ABORTS: 0 bus errors, 0 address errors", rep):
-        f += " ABORTS"
-    traps = re.findall(r"^\s+([0-9A-F]+)@([0-9A-F]+):", rep, re.M)
-    odd = [t for t in traps if t != ("4", "F80C3A")]
-    if odd:
-        f += " TRAP(%s)" % ",".join("%s@%s" % t for t in odd[:4])
-    if rate < 20:
-        f += " LOW-IRQ-RATE"
-    sm = re.search(
-        r"SMC: (\d+) write faults .*?\((\d+) hit translated code, (\d+) not decoded\), (\d+) flushes", rep
-    )
-    return (
-        f,
-        full,
-        "%d exc %.0f/s, SMC %s hits %s flushes %s"
-        % (n, rate, sm.group(1) if sm else "?", sm.group(2) if sm else "?", sm.group(4) if sm else "?"),
-    )
-
+    f, info = report_check.judge(rep, el, expect_mb, buf)
+    return f, full, info
 
 tot = bad = 0
 for tag in a.configs.split(","):
+    if tag == "-":
+        out("=== configuration: the stored settings, %d cycles ===" % a.cycles)
+        nb = 0
+        for i in range(1, a.cycles + 1):
+            f, full, info = cycle(i, None)
+            tot += 1
+            if f:
+                nb += 1
+                bad += 1
+                flags.write("==== stored settings, cycle %d: %s ====\n%s\n" % (i, f, full.replace("\r", "")))
+                flags.flush()
+            out("stored %3d: %s%s" % (i, info or "", (" FLAG:" + f) if f else ""))
+        out("=== stored settings done: %d flagged of %d ===" % (nb, a.cycles))
+        continue
     if (
         "/" in tag
     ):  # a region string as the menu takes it, e.g. 200000/8BIF: host DRAM only without the B flag
@@ -160,8 +149,9 @@ for tag in a.configs.split(","):
             flags.flush()
         out("%s MB %3d: %s%s" % (mb, i, info or "", (" FLAG:" + f) if f else ""))
     out("=== %s MB done: %d flagged of %d ===" % (mb, nb, a.cycles))
-out("restoring %s" % a.final)
-set_regions(a.final)
+if a.final != "-":
+    out("restoring %s" % a.final)
+    set_regions(a.final)
 f, full, info = cycle(0, None)
 out("final check: %s %s" % (f or "ok", info))
 out("SOAK DONE: %d cycles, %d flagged" % (tot, bad))

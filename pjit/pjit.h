@@ -166,7 +166,7 @@ typedef struct {
     uint32_t irq_flag;
     uint32_t flush_req;     // nonzero: translated code may be stale (a guest write hit a page that holds code, platform/buffee/buffee.c): the router flushes both tiers at its next entry (pjit_post_flush)
     uint32_t codeexact;     // the platform's bitmap of the 16-byte guest groups that were translated (exact: a write to one of them is a write to code); the slot fill sets the bits of its group and the next one, 0 = off
-    uint32_t xlat;          // the platform's table of 4096 halfwords, one per guest megabyte: 0 = code there is not translated (the interpreter runs it), else 1 + the megabyte's index in the tracked space (code bitmaps: a guest address is (index << 20) | its low 20 bits); 0 = no table (every address at or above dr_threshold is translated)
+    uint32_t xlat;          // the translate map, never 0 (pjit_translate_from): 4096 halfwords, one per guest megabyte: 0 = code there is not translated (the interpreter runs it), else, in the platform's map, 1 + the megabyte's index in its tracked space (code bitmaps: a guest address is (index << 20) | its low 20 bits)
     uint32_t codebits;      // the platform's bitmap of 128-byte guest lines that hold translated code (pjit_platform_code), tested by the slot router before a line claim; 0 = no tracking
     uint32_t irq_unmask;    // 0x80 when pjit_irq_enable(1): the block runtime clears the I bit of CPSR on every way into guest code (a byte: read big-endian too)
     // Interrupt windows (see pjit_irq_enable): off = the guest never sees a host IRQ and pays
@@ -174,8 +174,8 @@ typedef struct {
     // instructions (LR), with or without the window.
     uint32_t irq_windows;
     uint32_t prefetch_hook;
-    // Byte-swapped copies of cache_data and tags, for the router's flag-free fast path, which runs
-    // big-endian like the guest (a pointer loaded there would otherwise read swapped).
+    // Byte-swapped pointers for the router's flag-free fast path, which runs big-endian like the guest (a pointer loaded there
+    // would otherwise read swapped): cache_data, and the router's tags, one per CLE (pjit_cle_tags in cache.c; `tags` are the lines').
     uint32_t cache_be;
     uint32_t tags_be;
     // The shadow return stack: every cached call records (guest return address, host return address) here, and a
@@ -193,11 +193,7 @@ typedef struct {
 
     // ---- the direct-mapped DR cache (pjit/runtime_dr.s) ----
     uint16_t* tags;          // DR_CL_COUNT 16-bit tags, one per cache line; 0xFFFF = invalid
-    // A guest control transfer whose target is >= this runs from the DR cache,
-    // below it in interpretive mode. 24-bit address space = uncacheable: the
-    // MMU is never consulted. 0xFFFFFFFF = interpretive only (the interpreter
-    // tests); pjit_cache_init() sets DR_THRESHOLD_DEFAULT.
-    uint32_t dr_threshold;
+    uint32_t pad_dt;         // (keeps the dispatch table after cpu_t 8-byte aligned)
     // Spill slots for the cache-fill routine, which has more live values than
     // registers it may use (r6-r13 are the guest's A0-A7).
     uint32_t spill[32];       // [7] = "r4 already holds the guest PC" for the exception entry (set by the
@@ -303,13 +299,13 @@ typedef struct {
     uint8_t  form[65536];
     uint8_t  xexact[DR_CL_COUNT_];
     uint32_t comp[128];
-    // Native loops for string / copy idioms (pjit_fill, fill_fuse_try): a `MOVE.B (An)+,(Am)+` that a DBF (or BNE) branches straight back to becomes a
-    // branch into a tight ARM loop here, in blocks of 16 words (64 bytes, one cache line). fuse_next = words used; pjit_cache_flush empties it.
-    uint32_t fuse_next __attribute__((aligned(64)));      // (the area starts exactly 64 bytes after it: fill_fuse_try relies on that)
+    // Compacted loops (compact_try, runtime_dr.s): a small loop of the slot cache copied here back to back, its first slot a branch to the copy, in blocks of
+    // 16 words (64 bytes, one cache line). fuse_next = words used; pjit_cache_flush empties it.
+    uint32_t fuse_next __attribute__((aligned(64)));      // (the area starts exactly 64 bytes after it: compact_try relies on that)
     uint32_t fuse_pad[15];
     uint32_t fuse[FUSE_WORDS] __attribute__((aligned(64)));
 } pjit_arena_t;
-_Static_assert(__builtin_offsetof(pjit_arena_t, fuse) == __builtin_offsetof(pjit_arena_t, fuse_next) + 64, "fill_fuse_try: the fused-loop area must start 64 bytes after fuse_next");
+_Static_assert(__builtin_offsetof(pjit_arena_t, fuse) == __builtin_offsetof(pjit_arena_t, fuse_next) + 64, "compact_try: the loop area must start 64 bytes after fuse_next");
 _Static_assert(__builtin_offsetof(pjit_arena_t, movem) - __builtin_offsetof(pjit_arena_t, dt) == 0x130000,
                "ARENA_MOVEM must be an ARM immediate from r5: dt 1MB + ext 64KB + ot 128KB");
 
@@ -422,7 +418,12 @@ extern uint32_t pjit_ext_word_count(uint16_t opcode);
 _Static_assert(DR_CL_COUNT <= DR_CL_COUNT_, "pjit_arena_t.links is too small for this geometry");
 #define DR_SLOT_MASK    ((1 << (DR_CL_SHIFT - 1)) - 1)  /* slots (16 host bytes) per CL, minus one */
 #define DR_TAG_SHIFT    (DR_CL_SHIFT + DR_LINE_BITS)    /* 19: the guest bytes the cache spans, as a shift */
-#define DR_THRESHOLD_DEFAULT 0x01000000u                /* the 24-bit threshold */
+#define XLAT_FROM_DEFAULT 0x01000000u                   /* without a platform map, code below 16 MB is interpreted (pjit_translate_from) */
+
+/// @brief The translate map (cpu->xlat, a halfword per guest megabyte: 0 = its code is interpreted, else translated) as "everything from addr up": addr = 0
+///        translates everything, ~0 nothing. A platform with its own map (pjit_platform_xlat, kept in pjit_xlat_platform) keeps it for any addr but ~0.
+void pjit_translate_from(uint32_t addr);
+extern uint16_t *pjit_xlat_platform;
 
 /// @brief Invalidates the whole DR cache (a tag of 0xFFFF matches nothing).
 ///        A harness that rewrites guest code in place calls this first.

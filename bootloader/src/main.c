@@ -144,13 +144,15 @@ int main(void) {
         ReleaseReset();                                         /* the GreenPAK image, the PRU (E clock) and the bus pads are up: the Amiga's reset ends (its CIAs take writes ~200 ms later) */
     } else if (boot.greenpak) ReleaseReset();                   /* no usable clock: the bus stays off, but the host is not held in reset behind the menu (a MiniMig's controller gives up) */
     InitMMU();
-    if (boot.bus && WaitResetReleased(RESET_SETTLE_MS, Interrupted) < 0) boot.bus = 0;    /* a host may hold RESET longer (a MiniMig loads its Kickstart first) */
-    if (boot.bus) AmigaCheckLanes();                            /* before the first write to the Amiga: the Kickstart's word decides when nothing else did */
-
     if (full && boot.post == POST_OK && !Interrupted() && DDRFullTest() == POST_FAILED) Fail("DDR");
 
-    /* Load PJIT (and a ROM image from the flash) while the Amiga comes out of reset; a ROM copied through the Amiga's bus has to wait for the calibration. */
+    /* PJIT and a ROM image from the flash are loaded while the host still holds RESET (an Amiga's own power-on reset lasts 200-300 ms) and its chipset then ignores
+       writes for about 200 ms: neither uses the Amiga's bus. A ROM copied through the bus waits for the calibration; the boot information, which carries the result of
+       the data lines' check, is written once the host lets go. */
     ready = boot.post == POST_OK && !Interrupted() && !jtag && PJITLoad() == 0;
+    if (ready) ready = PreloadROM() == 0;
+    if (boot.bus && WaitResetReleased(RESET_SETTLE_MS, Interrupted) < 0) boot.bus = 0;    /* a host may hold RESET longer (a MiniMig loads its Kickstart first) */
+    if (boot.bus) AmigaCheckLanes();                            /* before the first write to the Amiga: the Kickstart's word decides when nothing else did */
     if (ready && settings.maprom_src != MAPROM_RAM) ready = StageROM() == 0;
     if (boot.bus) ASNCalibrate();
     InitIRQ();

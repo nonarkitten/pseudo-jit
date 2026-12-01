@@ -76,7 +76,7 @@ int main(void)
     printf("=== PJIT smoke test: MOVEM.L with A7 as the base ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifndef PJIT_TEST_DR
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
 #endif
     emit_opcode_table();
     for (int save = 0; save < 2; save++) {

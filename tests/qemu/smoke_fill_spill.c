@@ -23,7 +23,7 @@ static void map_low(void)
 }
 static uint32_t run(uint32_t threshold)
 {
-    cpu->dr_threshold = threshold;
+    pjit_translate_from(threshold);
     cpu->trap_exit_mask = 0xFFFF;
     for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0); pjit_set_an(i, 0); }
     pjit_set_an(7, 0xF7FFC);

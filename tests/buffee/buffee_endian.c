@@ -143,19 +143,19 @@ int main(void)
     pjit_cache_init(BUFFEE_CACHE_TOP);
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = 0xFFFFFFFFu;                       /* the interpreter ... */
+    pjit_translate_from(0xFFFFFFFFu);                       /* the interpreter ... */
     pjit_irq_enable(0);
     *(volatile uint8_t *)0xBFE201 |= 3; *(volatile uint8_t *)0xBFE001 &= 0xFC;          /* ROM overlay off: low memory is chip RAM */
     int bad = 0;
     for (int pass = 0; pass < 2; pass++) {
-        cpu->dr_threshold = pass ? 0x1000u : 0xFFFFFFFFu;   /* ... then the slot cache / blocks for the guest code at 0x08001000 */
+        pjit_translate_from(pass ? 0x1000u : 0xFFFFFFFFu);   /* ... then the slot cache / blocks for the guest code at 0x08001000 */
         printf("-- %s\n", pass ? "translated" : "interpreted");
         bad += run_one("chip RAM", CHIP);
         bad += run_one("guest DRAM", DDR);
     }
     pjit_irq_enable(1);
     for (int pass = 0; pass < 2; pass++) {
-        cpu->dr_threshold = pass ? 0x1000u : 0xFFFFFFFFu;
+        pjit_translate_from(pass ? 0x1000u : 0xFFFFFFFFu);
         printf("-- interrupts, %s\n", pass ? "translated" : "interpreted");
         bad += irq_phase("chip, 4n", CHIP + 0x1000);
         bad += irq_phase("chip, 4n+2", CHIP + 0x1002);

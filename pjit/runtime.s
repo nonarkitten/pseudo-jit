@@ -15,6 +15,12 @@
 	.arm
 	.text
 	.include "asm_offsets.inc"
+	.ifdef	PJIT_ITRACE
+	.set	PJIT_TRACE_FRZ, 1               @ the trace ring (the interpreter's, PJIT_ITRACE, or the router's, PJIT_RTRACE) freezes at an exception: see pjit_i_deliver
+	.endif
+	.ifdef	PJIT_RTRACE
+	.set	PJIT_TRACE_FRZ, 1
+	.endif
 
 	.equ	MODE_SYS,   0x1F
 	.equ	IF_BITS,    0xC0
@@ -643,18 +649,12 @@ pjit_i_chk_pc:
 	.endif
 
 	.ifdef	PJIT_PIN_D0
-@ An even new PC (r0) in a megabyte the platform's translate map (cpu->xlat) marks goes to the router, which runs it from a block or the slot cache (or comes back here for a target
-@ below cpu->dr_threshold); anything else is interpreted on. Without it, code the interpreter entered (exec's jump table in chip RAM, a JMP from there into the ROM) would run
-@ interpreted, and paced, until the next interrupt took it through the router. Without a map the threshold alone decides, and the interpreter goes on. Flag-free; E=BE.
+@ An even new PC (r0) in a megabyte the translate map (cpu->xlat) marks goes to the router, which runs it from a block or the slot cache; anything else is interpreted
+@ on. Without it, code the interpreter entered (exec's jump table in chip RAM, a JMP from there into the ROM) would run interpreted, and paced, until the next
+@ interrupt took it through the router. Flag-free; E=BE.
 pjit_i_chk_xlat:
 	ldr	r2, [r5, #CPU_XLAT]
-	clz	r1, r2
-	lsr	r1, r1, #5              @ 1: no map
-	add	pc, pc, r1, lsl #2
-	nop
-	b	1f
-	bx	lr
-1:	rev	r2, r2                  @ (the pointer was stored little-endian; the halfword is only tested for 0)
+	rev	r2, r2                  @ (the pointer was stored little-endian; the halfword is only tested for 0)
 	lsr	r1, r0, #20
 	add	r2, r2, r1, lsl #1
 	ldrh	r2, [r2]
@@ -1107,10 +1107,15 @@ pjit_i_deliver:
 	add	r1, r1, #8
 	and	r1, r1, #0x7F
 	str	r1, [r0]
-	.ifdef	PJIT_ITRACE
+	.ifdef	PJIT_TRACE_FRZ
+	.ifdef	PJIT_ITRACE_VEC
+	cmp	r3, #PJIT_ITRACE_VEC            @ (PJIT_ITRACE_VEC=n: vector n freezes it wherever the PC is)
+	beq	.Litrace_freeze
+	.endif
 	sub	r1, r4, #0xF80000               @ any exception (not an interrupt / Supervisor()) with the PC outside the ROM ($F80000-$FFFFFF): freeze the instruction trace
 	cmp	r1, #0x80000
 	blo	1f
+.Litrace_freeze:
 	movw	r0, #:lower16:pjit_trace_frz
 	movt	r0, #:upper16:pjit_trace_frz
 	mov	r1, #8

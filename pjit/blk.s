@@ -19,14 +19,14 @@
 	.include "asm_offsets.inc"
 
 @ Build-time configuration (Makefile: BLK_LIVE, BLK_FWD, BLK_INLINE_RTS, BLK_INLINE_GOTO; the defaults are the measured winners, docs/building.md):
-@   PJIT_BLK_LIVE         0  flag liveness (pass 2 and the per-instruction variants): -2% Tiny BASIC, +4% Dhrystone: a wash (1.9 MB of tables)
+@   PJIT_BLK_LIVE         1  flag liveness (pass 2 and the per-instruction variants, with the natural-polarity compares): Dhrystone -7.5%, Tiny BASIC 0 (1.2 MB of tables)
 @   PJIT_BLK_FWD          1  load forwarding: -2%
 @   PJIT_BLK_INLINE_RTS   1  the shadow-stack check inline at every RTS: -3.5% / -6.5%
 @   PJIT_BLK_INLINE_GOTO  0  the fast-table lookup inline at dynamic JMP / JSR: +0.7% / -1.7%: off
 @   PJIT_BLK_SCHED        1  the list scheduler + register allocator over each run of plain instructions (pjit/blksched.s)
 @   PJIT_BLK_FOLD         1  offset folding: a prefix constant used as a load / store register offset becomes an immediate offset (with or without PJIT_BLK_LIVE)
 	.ifndef	PJIT_BLK_LIVE
-	.set	PJIT_BLK_LIVE, 0
+	.set	PJIT_BLK_LIVE, 1
 	.endif
 	.ifndef	PJIT_BLK_FWD
 	.set	PJIT_BLK_FWD, 1
@@ -102,7 +102,7 @@
 	.macro	FLUSH_RANGE start, end, tmp
 	bic	\start, \start, #63
 	mov	\tmp, \start
-1:	mcr	p15, 0, \tmp, c7, c10, 1        @ DCCMVAC
+1:	mcr	p15, 0, \tmp, c7, c11, 1        @ DCCMVAU (the point of unification is enough for instruction fetch)
 	add	\tmp, \tmp, #64
 	cmp	\tmp, \end
 	blo	1b
@@ -213,21 +213,35 @@ pjit_blk_cont:
 	and	r2, r2, #7
 	cmp	r1, r2
 	bhi	pjit_blk_irq
-1:	tst	r0, #1
+1:
+.Lblk_target:
+	tst	r0, #1
 	bne	pjit_blk_odd
 	cmp	r10, #1
 	beq	pjit_blk_one                    @ interpret one instruction (the block ended in front of it)
-	ldr	r1, [r5, #CPU_DR_THRESHOLD]
-	cmp	r0, r1
-	blo	pjit_blk_interp
-	ldr	r2, [r5, #CPU_XLAT]             @ the platform's map of the megabytes that are translated (none: everything above the threshold is)
-	cmp	r2, #0
-	beq	2f
+	ldr	r2, [r5, #CPU_XLAT]             @ the translate map: a megabyte whose entry is 0 is interpreted
 	lsr	r1, r0, #20
 	add	r2, r2, r1, lsl #1
 	ldrh	r2, [r2]
 	cmp	r2, #0
 	beq	pjit_blk_interp
+	ldrh	r1, [r0]                        @ a jump-table vector (JMP abs.L) is followed, never translated (pjit_goto_miss says why), and the stub that led here is not linked:
+	movw	r2, #0xF94E                     @ a SetFunction would not reach a stub linked to the old target. (0x4EF9 read little-endian)
+	cmp	r1, r2
+	bne	2f
+	ldrh	r1, [r0, #2]
+	ldrh	r2, [r0, #4]
+	rev16	r1, r1
+	rev16	r2, r2
+	orr	r1, r2, r1, lsl #16             @ the vector's target
+	cmp	r1, r0
+	beq	2f                              @ (a vector to itself is translated: the guest loops there, and its exit stub polls for interrupts)
+	mov	r0, r1
+	mov	r9, r1
+	str	r1, [r8, #BLK_TARGET]
+	mov	r10, #0
+	str	r10, [r8, #BLK_STUB_IN]
+	b	.Lblk_target
 2:
 	mov	r1, r0
 	mov	r0, r8
@@ -298,9 +312,10 @@ pjit_blk_force:
 	and	r3, r10, #3
 	cmp	r3, #1
 	bne	3f
-	ldr	r3, [r8, #BLK_BK_N]             @ a backward jump stub: it is registered while linked (pjit_bk_unlink undoes it when an interrupt is latched); a full registry: stay unlinked
-	cmp	r3, #BLK_MAXBK
-	bhs	2f
+	ldr	r3, [r8, #BLK_BK_N]             @ a backward jump stub: it is registered while linked (pjit_bk_unlink undoes it when an interrupt is latched). A full registry is emptied
+	cmp	r3, #BLK_MAXBK                  @ (every registered link undone; each of those loops links again on its next exit to the router), so a new loop is never left unlinked:
+	blo	3f                              @ an unlinked back edge enters the router on every iteration
+	bl	pjit_bk_unlink                  @ (clobbers r0-r3, r12; r8-r11 stay)
 3:	mov	r0, r8                          @ link the stub that brought us here to its target
 	bic	r1, r10, #3
 	mov	r2, #0
@@ -603,6 +618,18 @@ pjit_d_loop:
 
 	.endif
 
+@ pjit_bn (tools/gen/btables.py) holds the natural-polarity forms of CMP / CMPA ($B000-$BFFF, entries 0-4095) and CMPI ($0C00-$0CFF, 4096-4351), the only opcodes
+@ that have one: \rd = the entry of opcode \rop, with HS (carry set) when the opcode has none. Uses the flags (the translator's own).
+	.macro	BN_INDEX rd, rop
+	sub	\rd, \rop, #0xB000
+	cmp	\rd, #0x1000
+	blo	.Lbn\@
+	sub	\rd, \rop, #0x0C00
+	cmp	\rd, #0x100
+	add	\rd, \rd, #0x1000
+.Lbn\@:
+	.endm
+
 @ =================================================================================================================================
 @ The translator.  blk_translate: r0 = the guest address; E=LE, private stack, r5 = the table. -> r0 = the block's code address (in the cache, live).
 @ Three passes over the instructions of a block:
@@ -684,7 +711,7 @@ p1_bcc:
 	.ifndef	PJIT_BLK_NATCMP
 	.set	PJIT_BLK_NATCMP, 1              @ the natural-polarity compare + Bcc pairs (0 for the A/B measurement)
 	.endif
-	.if	(!PJIT_BLK_LIVE) && PJIT_BLK_NATCMP
+	.if	PJIT_BLK_NATCMP
 	@ A Bcc after a compare: if the flags are dead on both ways out of the Bcc (the instruction at its target and the one after it do not read N Z V C), the compare can leave the
 	@ ARM flags in their natural polarity (C = no borrow, one flag-setting instruction instead of mvn / adds / mvns) and the Bcc swaps CS / CC and uses the ARM HI / LS. Both items are marked
 	@ (bit 26 of the item word); pass 3 takes the compare from pjit_bn and the condition from blk_ccn.
@@ -693,8 +720,10 @@ p1_bcc:
 	cmp	r0, #8
 	blo	p1_loop                         @ the Bcc is the first item
 	ldrh	r1, [r7, #-8]                   @ the previous item's opcode
-	GET	r0, pjit_bn
-	add	r0, r0, r1, lsl #3
+	BN_INDEX r0, r1
+	bhs	p1_loop                         @ not a CMP / CMPA / CMPI: no natural form
+	GET	r1, pjit_bn
+	add	r0, r1, r0, lsl #3
 	ldr	r0, [r0, #4]                    @ the descriptor of its natural-polarity variant (0 = none)
 	cmp	r0, #0
 	beq	p1_loop
@@ -822,14 +851,13 @@ p3_loop:
 	mov	r0, #0                          @ a control item: forwarding knows nothing after it
 	str	r0, [r8, #BLK_MIRROR]
 	b	3f
-4:	.if	!PJIT_BLK_LIVE
-	tst	r3, #4
+4:	tst	r3, #4
 	beq	p3_notnat
-	GET	r0, pjit_bn
-	add	r0, r0, r11, lsl #3
+	BN_INDEX r0, r11
+	GET	r1, pjit_bn
+	add	r0, r1, r0, lsl #3
 	ldmia	r0, {r1, r2}                    @ the compare in its natural-polarity form (its Bcc is the only reader of the flags)
 p3_notnat:
-	.endif
 	GET	r0, pjit_bv
 	ldr	r0, [r0, r11, lsl #2]
 	.if	PJIT_BLK_SCHED
@@ -869,6 +897,8 @@ p3_sch2:
 5:	and	r12, r0, #0x30000000            @ the leader's offset-folding mask (the variants' are looked up below)
 	str	r12, [r8, #BLK_FOLDMASK]
 	.if	PJIT_BLK_LIVE
+	tst	r3, #4
+	bne	3f                              @ (a natural-polarity compare: its own sequence, whatever is live after it)
 	cmp	r3, #3
 	beq	3f
 	bic	r0, r0, #0xF0000000             @ (the trap and fold flags are not part of the index) a plain instruction whose live-out is not everything: its variant, if it has one
@@ -1069,11 +1099,9 @@ k_bcc:
 	movlo	r1, #3                          @ a backward target: its stub polls for interrupts
 	bl	blk_stub                        @ r2 = the stub
 	ubfx	r3, r11, #8, #4
-	.if	!PJIT_BLK_LIVE
 	ldr	r0, [r7, #-4]
 	tst	r0, #0x04000000
 	bne	c_nat
-	.endif
 	cmp	r3, #2
 	beq	c_hi
 	cmp	r3, #3
@@ -1084,7 +1112,6 @@ k_bcc:
 	orr	r0, r0, #0x0A000000
 	bl	blk_br_stub
 	b	p3_loop
-	.if	!PJIT_BLK_LIVE
 c_nat:                                  @ the compare in front left the ARM flags in their natural polarity (C = no borrow): CS / CC swap, HI and LS are single ARM conditions
 	GET	r0, blk_ccn
 	ldrb	r0, [r0, r3]
@@ -1092,7 +1119,6 @@ c_nat:                                  @ the compare in front left the ARM flag
 	orr	r0, r0, #0x0A000000
 	bl	blk_br_stub
 	b	p3_loop
-	.endif
 c_hi:                                   @ HI: not carry and not zero:  bcs .+8 ; bne stub
 	mov	r0, #0x2A000000
 	str	r0, [r6], #4

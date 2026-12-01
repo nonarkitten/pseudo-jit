@@ -36,7 +36,7 @@ TIER   ?= $(if $(filter 1,$(BLK)),0,1)
 TIER_T ?= 64
 TIER_EXTRA ?=
 COMPACT ?= $(if $(filter 1,$(PIN_D0)),0,1)
-BLK_LIVE ?= 0
+BLK_LIVE ?= 1
 BLK_FWD ?= 1
 BLK_INLINE_RTS ?= 1
 BLK_INLINE_GOTO ?= 0
@@ -51,7 +51,7 @@ BLK_PROF ?= 0
 #   X_LAZY    1: pure X producers do not save X (a speed / exactness trade; off)
 #   FC        1: every SR write updates the FC2 (supervisor) GPIO -- Buffee.  Set by the Buffee goals; FC_KNOB is the value in use
 #   BLK       1: the block runtime alone (pjit/blk.s).   TIER 1 (default): slot cache first, hot code promoted to blocks.  Both 0: slots only
-#   TIER_T    taken-transfer events at one target before it is promoted to a block (1..128)
+#   TIER_T    taken-transfer events at one target before it is promoted to a block (1..64)
 #   BLK_*     block-runtime switches, each measured on the board; the defaults are the winners (docs/design/BLOCK_RUNTIME.md)
 
 EXTRA_CFLAGS ?=
@@ -59,7 +59,7 @@ BLK_CEXTRA ?=
 BBB_ASEXTRA ?=
 ASX ?=
 #   EXTRA_CFLAGS  more C flags for the QEMU build, e.g. EXTRA_CFLAGS=-DONLY=3 (tests/qemu/smoke_corpus.c)
-#   BLK_CEXTRA    more C flags for the board builds, e.g. -DBLK_RING_KB=32, or the Kickstart payload's -DCLEAN -DDRT=0x1000u -DPACE=100
+#   BLK_CEXTRA    more C flags for the board builds, e.g. -DBLK_RING_KB=32, or the Kickstart payload's -DCLEAN -DPACE=100
 #   BBB_ASEXTRA   more assembler switches for the board builds, e.g. -Wa,--defsym,PJIT_PAD=160 (tools/bbb/scan.sh); ASX is the same
 #                 variable under the name the Kickstart payload recipes use
 
@@ -107,6 +107,7 @@ include mk/pjit.mk
 include mk/gen.mk
 include mk/qemu.mk
 include mk/board.mk
+include mk/amiga.mk
 
 # ---- the usual ---------------------------------------------------------------------------------------------------------------------
 all: toolchain-check $(QEMU_ELFS)
@@ -136,7 +137,8 @@ help:
 	@echo "  Cortex-A8 model    a8-test"
 	@echo "  BeagleBone         bbb-<test>   e.g. bbb-bbb_dhrystone -> $(BBB)/bbb_dhrystone.bin      bbb-all"
 	@echo "  Buffee payloads    buffee-<test> (ELF)   bundle-<test> (.lzt for the bootloader's menu 2 / flash slot)   e.g. bundle-boot"
-	@echo "  Buffee firmware    bootloader [BL=asn|asn_cal]               firmware = the bootloader + the standard Kickstart bundle"
+	@echo "  Buffee firmware    bootloader [BL=asn|asn_cal]               firmware = the bootloader + the standard Kickstart bundle + the JTAG installer   firmware-zip"
+	@echo "  Amiga programs     amiga (build/amiga/buffee)   amiga-test (on the golden core, a simulated board)   adf (a bootable floppy with the command and PJIT)"
 	@echo "  housekeeping       venv   toolchain-check   clean   distclean"
 	@echo
 	@echo "  Knobs: VARIANT PIN_D0 X_LAZY FC BLK TIER TIER_T BLK_* EXTRA_CFLAGS BLK_CEXTRA BBB_ASEXTRA      (documented at the top of this file)"

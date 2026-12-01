@@ -41,7 +41,7 @@ static int one(int k, uint32_t threshold, const char *what)
     put16(CODE + 18, 0x4E4F);                              // TRAP #15
     put32(0x100, 0); put16(0x100, 0x4E4F);
     put32(STACK, 0x100);
-    cpu->dr_threshold = threshold;
+    pjit_translate_from(threshold);
     cpu->trap_exit_mask = 0xFFFF;
     for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0); pjit_set_an(i, 0); }
     pjit_set_an(7, STACK);

@@ -40,10 +40,10 @@ extern void pjit_prefetch(void);
 #define TRACE_RUNS_B 30
 #endif
 #ifdef ONLY_DR
-#define ONLY_DR_THRESHOLD 0u            /* (the guest is below the 16 MB the production setting interprets: translate everything) */
+#define ONLY_XLAT_FROM 0u            /* (the guest is below the 16 MB the production setting interprets: translate everything) */
 #endif
 #ifdef ONLY_INTERP
-#define ONLY_DR_THRESHOLD 0xFFFFFFFFu
+#define ONLY_XLAT_FROM 0xFFFFFFFFu
 #endif
 #ifndef HIST_TOP
 #define HIST_TOP 40          /* how many of the most executed opcodes the [HIST] lines list */
@@ -161,7 +161,7 @@ static uint32_t run_counted(void (*hook)(void), uint32_t runs)
     for (int n = 0; n < 4; n++) ev_before[n] = bbb_pmu_event(n);
 #endif
 #ifdef SAMPLE
-    int sampling = cpu->dr_threshold != 0xFFFFFFFFu && runs == RUNS_B;
+    int sampling = ((uint16_t *)cpu->xlat)[DHRYSTONE_LOAD >> 20] != 0 && runs == RUNS_B;
     if (sampling) sample_begin();
 #endif
     uint32_t t0 = read_cntpct_lo();
@@ -188,7 +188,7 @@ int main(void)
     emit_opcode_table();
     uint32_t dr = RUNS_B - RUNS_A;
 #ifdef TRACE_ONLY   /* the instruction stream of two run lengths, for tools/data/cycles68k.py and tools/study/pairstat.py */
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
     for (int k = 0; k < 2; k++) {
         pjit_trace_pos = 0;
         run_counted(pjit_prefetch_trace, k ? TRACE_RUNS_B : TRACE_RUNS_A);
@@ -201,14 +201,14 @@ int main(void)
     return 0;
 #endif
 #if defined(ONLY_DR) || defined(ONLY_INTERP)   /* for tracing (tools/study/cyclerun.py): two run lengths, one mode, nothing else */
-    cpu->dr_threshold = ONLY_DR_THRESHOLD;
+    pjit_translate_from(ONLY_XLAT_FROM);
     run_counted(pjit_prefetch, RUNS_A);
     run_counted(pjit_prefetch, RUNS_B);
     return 0;
 #endif
 
     // ---- the opcode histogram (interpretive): 68K instructions per run ----
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
     uint64_t ta, tb;
     run_counted(pjit_prefetch_count, RUNS_A);
     report_results("count");
@@ -230,7 +230,7 @@ int main(void)
     uint32_t a1 = run_counted(pjit_prefetch, RUNS_A), a2 = run_counted(pjit_prefetch, RUNS_B);
     printf("[PERF] interpretive: %u " UNIT " per run = %u.%02u per 68K instruction\n", (a2 - a1) / dr,
            (a2 - a1) / dr / per_run, ((a2 - a1) / dr % per_run) * 100 / per_run);
-    cpu->dr_threshold = 0;                          // everything cached: the guest is below the 16 MB that the default setting interprets
+    pjit_translate_from(0);                          // everything cached: the guest is below the 16 MB that the default setting interprets
 #ifdef BBB
     uint32_t eA[4], eB[4];
     uint32_t d1 = run_counted(pjit_prefetch, RUNS_A); for (int n = 0; n < 4; n++) eA[n] = ev_delta[n];

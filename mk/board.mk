@@ -7,7 +7,8 @@
 # ======================================================================================================================================
 
 BBB_INCLUDES = $(INCLUDES) -Iplatform/beaglebone -Iplatform/buffee -Igolden
-BBB_CFLAGS   = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -O1 -g -Wall $(BBB_INCLUDES) $(CORE_DEFS) $(BLK_CEXTRA) $(EXTRA_CFLAGS)
+BBB_CFLAGS   = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -O1 -g -Wall $(BBB_INCLUDES) $(CORE_DEFS) $(BLK_CEXTRA) $(EXTRA_CFLAGS) \
+               $(if $(findstring PJIT_ITRACE,$(ASX))$(findstring PJIT_RTRACE,$(ASX)),-DTRACE_RING)    # (the 512 KB trace ring only where something writes it)
 BBB_ASFLAGS  = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -Iplatform/beaglebone -Iplatform/buffee -I$(GEN) \
                -Wa,--defsym,PJIT_A8=1 -Wa,--defsym,PJIT_A8_HZ=1000000000 $(CORE_ASM) $(BUFFEE_ASM) $(BBB_ASEXTRA) $(ASX)
 BBB_LDFLAGS  = -nostdlib -Wl,--build-id=none
@@ -71,7 +72,7 @@ endif
 # `make bbb-bbb_dhrystone` -> $(BBB)/bbb_dhrystone.bin; U-Boot loads it at 0x82000000 and runs it (tools/bbb/run.py, platform/beaglebone/README.md).
 # Everything is built for -mcpu=cortex-a8: QEMU's A15 would accept a udiv the board cannot execute.
 BBB_TESTS = bbb_dhrystone bbb_bogomips bbb_micro bbb_branch bbb_opcost bbb_tinybasic bbb_cadence bbb_wcet bbb_claimcost bbb_window bbb_bcache \
-	bbb_mispred bbb_tbsample bbb_tbcycles bbb_blocks bbb_blocks_cf bbb_blocks_sched bbb_dhcycles bbb_irq bbb_chain bbb_chain_prof bbb_lzt
+	bbb_mispred bbb_tbsample bbb_tbcycles bbb_blocks bbb_blocks_cf bbb_blocks_sched bbb_dhcycles bbb_irq bbb_chain bbb_chain_prof bbb_lzt bbb_firstop
 # the bundles of all the benchmarks: make ONBUFFEE=1 VARIANT=onbuffee onbuffee-all, then tools/buffee/run_bench.py build/onbuffee/buffee (after the list: make expands a prerequisite list where it reads it)
 onbuffee-all: $(patsubst %,$(BUNDLES)/%.lzt,$(BBB_TESTS))
 
@@ -140,6 +141,8 @@ a8-test: toolchain-check $(patsubst %,$(A8DIR)/%.elf,$(A8_TESTS))
 # Steps: the GreenPAK register image (tools/buffee/gen_asn_image.py -> bootloader/greenpak/asn_image.h), the PRU firmware (pru-gcc -> bootloader/src/pru_*.c),
 # then bootloader/makefile.   docs/getting-started.md says where to get pru-gcc.
 BL ?= asn
+# the release, in the boot banner and the menu
+BL_VERSION ?= 1.0
 BL_DEFS_asn =
 BL_DEFS_asn_cal = -DASN_CAL_DIAG
 BL_DIR = build/bootloader/$(BL)
@@ -160,18 +163,18 @@ build/bootloader/pru.stamp: bootloader/pru/main_gp4.c tools/buffee/pru_gcc.sh
 	@touch $@
 
 $(BL_DIR)/bootloader.bin: FORCE build/bootloader/asn_image.stamp build/bootloader/pru.stamp
-	$(MAKE) -C bootloader OUTDIR=$(abspath build/bootloader) BUILD=$(BL) VERSION=m68k-asn DEFS="$(BL_DEFS_$(BL))" -j$(JOBS)
+	$(MAKE) -C bootloader OUTDIR=$(abspath build/bootloader) BUILD=$(BL) VERSION=$(BL_VERSION) DEFS="$(BL_DEFS_$(BL))" -j$(JOBS)
 	@ls -l $@
 
 bootloader: $(BL_DIR)/bootloader.bin
 
 # ---- make firmware ----------------------------------------------------------------------------------------------------------------
 # What goes on a board: the bootloader (flash sector 0) and the standard Kickstart bundle (flash slot PJIT): the interpreter, slot cache and
-# blocks, the Amiga window, the pace governor at 100% of a 68000, RAM code translated from $1000.   -> build/firmware/{bootloader.bin,buffee_boot.lzt}
+# blocks, the Amiga window, the pace governor at 100% of a 68000, RAM code translated where the platform's map says.   -> build/firmware/{bootloader.bin,buffee_boot.lzt}
 # and the JTAG installer next to them. Install them over the UART with tools/buffee/restore_bootloader.py and restore_state.py (docs/getting-started.md),
 # or over JTAG with buffee_jtag.py (docs/getting-started-jtag.md). `make firmware-zip` packs the three and the `buffee` floppy (make adf) with the two bring-up
-# guides and the licence notices.
-FIRMWARE_CEXTRA = -DCLEAN -DDRT=0x1000u -DPACE=100
+# guides, the release notes and the licence notices.
+FIRMWARE_CEXTRA = -DCLEAN -DPACE=100
 FIRMWARE_ASX    = -Wa,--defsym,PJIT_PACE=1
 firmware: bootloader
 	$(MAKE) VARIANT=fw BLK_CEXTRA='$(FIRMWARE_CEXTRA)' ASX='$(FIRMWARE_ASX)' bundle-boot
@@ -185,7 +188,7 @@ FIRMWARE_ZIP = build/firmware/buffee-firmware.zip
 firmware-zip: firmware adf
 	rm -rf build/firmware/zip $(FIRMWARE_ZIP)
 	mkdir -p build/firmware/zip/buffee-firmware
-	cp build/firmware/bootloader.bin build/firmware/buffee_boot.lzt build/firmware/buffee_jtag.py build/amiga/buffee.adf LICENSE NOTICE build/firmware/zip/buffee-firmware/
+	cp build/firmware/bootloader.bin build/firmware/buffee_boot.lzt build/firmware/buffee_jtag.py build/amiga/buffee.adf RELEASE_NOTES.md LICENSE NOTICE build/firmware/zip/buffee-firmware/
 	cp -R LICENSES build/firmware/zip/buffee-firmware/
 	cp docs/getting-started-jtag.md docs/getting-started.md build/firmware/zip/buffee-firmware/
 	cd build/firmware/zip && zip -qr ../buffee-firmware.zip buffee-firmware

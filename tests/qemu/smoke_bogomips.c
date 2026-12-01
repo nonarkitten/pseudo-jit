@@ -80,7 +80,7 @@ int main(void)
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifdef BOGO_INTERP
-    cpu->dr_threshold = 0xFFFFFFFFu;            // interpretive only
+    pjit_translate_from(0xFFFFFFFFu);            // interpretive only
 #endif
     emit_opcode_table();
 

@@ -231,7 +231,7 @@ int main(void)
         { "line F, one word, +2",                LINE_F_V, 2, 0, p_linef1 },
     };
     for (int t = 0; t < 12; t++) {
-        cpu->dr_threshold = (t & 1) ? 0x1000u : 0xFFFFFFFFu;  /* interpreted, then translated (code in chip RAM stays interpreted); then both with the CIA interrupt; */
+        pjit_translate_from((t & 1) ? 0x1000u : 0xFFFFFFFFu);  /* interpreted, then translated (code in chip RAM stays interpreted); then both with the CIA interrupt; */
         irq_on = (t >> 1) & 1; smc_mode = t >> 2;              /* then both again with writes into the code (smc_mode 1, 2) */
         ITER = irq_on ? (smc_mode ? 3000 : ITER_IRQ) : 300;
         pjit_irq_enable(irq_on);

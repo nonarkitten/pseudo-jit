@@ -31,7 +31,11 @@ prototype (tools/gen/blockasm.py) uses.
   pjit_bvarf     a byte per variant set: the offset-folding masks (2 bits: r1 / r2) of its L = 0, 1, 2 entries (bits 1:0, 3:2, 5:4)
   pjit_bvar      the variant sets, 24 bytes each: for L = 0, 1, 2 the same [leader][descriptor] pair as pjit_bt (L = 3 is the pjit_bt entry itself). These are the
                  generator's sequences cut down by tools/gen/armdce.py for what is wanted after them (a dead
-                 flag-setting `adds` loses its S bit, a dead X save goes).
+                 `adds rX, rX, #0` goes, another dead flag-setting `adds` loses its S bit, a dead X save goes).
+  pjit_bn        the natural-polarity forms (Gen.natural: the compare leaves the ARM's own C, its Bcc swaps CS / CC)
+                 as [leader][descriptor] pairs, only for the opcodes that have one: $B000-$BFFF (CMP, CMPA) at
+                 entries 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (pjit/blk.s BN_INDEX).
+  pjit_bfr       a byte per opcode: whether its sequence reads N Z V C (the natural-polarity check of pass 1).
   pjit_bt_helpers  the helper routines' addresses, by index."""
 
 import sys, os
@@ -228,16 +232,15 @@ def build(g):
             ws, ls = vs
             bfr.append(ls[0] & 1)  # what the sequence itself reads of N Z V C (live-in for an empty live-out)
             nat = None
-            if not LIVE:
-                g.natural = True
-                try:
-                    sn = g.generate(op)
-                finally:
-                    g.natural = False
-                if sn is not None and [w if isinstance(w, tuple) else int(w) for w in sn] != [
-                    w if isinstance(w, tuple) else int(w) for w in seq
-                ]:
-                    nat = ba.inline_body(list(sn), div_ok=True)
+            g.natural = True
+            try:
+                sn = g.generate(op)
+            finally:
+                g.natural = False
+            if sn is not None and [w if isinstance(w, tuple) else int(w) for w in sn] != [
+                w if isinstance(w, tuple) else int(w) for w in seq
+            ]:
+                nat = ba.inline_body(list(sn), div_ok=True)
             bn += entry(BT_PLAIN, nat) if nat else [0, 0]
             # bit 31 of pjit_bv: r4 = the guest address after the instruction before it runs
             trap = any(has_trap(w) for w in ws)
@@ -301,8 +304,12 @@ def main():
         "pjit_bt:",
     ]
     o += ["\t.word\t" + ", ".join("0x%08X" % w for w in bt[i : i + 8]) for i in range(0, len(bt), 8)]
+    # pjit_bn holds only the opcodes that have a natural form: $B000-$BFFF (CMP, CMPA) at 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (blk.s BN_INDEX)
+    for op in range(65536):
+        assert not bn[2 * op + 1] or op >> 12 == 0xB or op >> 8 == 0x0C, "a natural form outside CMP / CMPA / CMPI: %04X" % op
+    bnc = bn[2 * 0xB000 : 2 * 0xC000] + bn[2 * 0x0C00 : 2 * 0x0D00]
     o += ["pjit_bn:"] + [
-        "\t.word\t" + ", ".join("0x%08X" % w for w in bn[i : i + 8]) for i in range(0, len(bn), 8)
+        "\t.word\t" + ", ".join("0x%08X" % w for w in bnc[i : i + 8]) for i in range(0, len(bnc), 8)
     ]
     o += (
         ["pjit_bfr:"]
@@ -328,6 +335,8 @@ def main():
         + ["\t.word\t0"]
     )
     o += ["pjit_bt_helpers:"] + ["\t.word\t%s" % h for h in HELPERS]
+    # every table starts on 16 bytes: the bundle packer stores a part that does not as plain bytes (tools/pack/lzt.py), which compresses far worse
+    o = [x for l in o for x in ((["\t.balign 16"] if l.startswith("pjit_") and l.endswith(":") else []) + [l])]
     print("\n".join(o))
     kinds = [0] * 8
     for e in bt[1::2]:

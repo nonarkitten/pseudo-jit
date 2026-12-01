@@ -12,7 +12,7 @@ branches that jump over a replaced run are re-aimed; a branch
 into the middle of one, or a run that cuts a computed `add pc` jump, is not replaced.
 
 Which bodies may be rewritten is a size-versus-speed budget (budget_eligible): a rewritten body costs one or
-two more taken branches and is no longer inlined into a slot or
+two more taken branches and is not inlined into a slot or
 copied by the loop compactor, so the bodies are taken in ascending order of how often their opcodes execute
 (tools/gen/weights.py: the mean of the normalised Dhrystone, Tiny
 BASIC and Kickstart-static profiles) until the weight of the opcodes affected reaches the budget eps. Sweep

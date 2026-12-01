@@ -71,7 +71,7 @@ int main(void)
     for (unsigned ki = 0; ki < sizeof(kernels) / sizeof(kernels[0]); ki++) {
         const kernel_t *k = &kernels[ki];
         uint32_t ra[8], rb[8], rc[8];
-        cpu->dr_threshold = 0xFFFFFFFFu;
+        pjit_translate_from(0xFFFFFFFFu);
         for (int i = 0; i < 65536; i++) pjit_hist[i] = 0;
         run_kernel(k, NA, pjit_prefetch_count, 0);
         uint64_t ta = 0; for (int i = 0; i < 65536; i++) ta += __builtin_bswap32(pjit_hist[i]);
@@ -80,7 +80,7 @@ int main(void)
         uint64_t tb = 0; for (int i = 0; i < 65536; i++) tb += __builtin_bswap32(pjit_hist[i]);
         uint32_t per_iter = (uint32_t)((tb - ta) / (NB - NA));
         uint32_t i1 = run_kernel(k, NA, pjit_prefetch, ra), i2 = run_kernel(k, NB, pjit_prefetch, rb);
-        cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+        pjit_translate_from(XLAT_FROM_DEFAULT);
         uint32_t d1 = run_kernel(k, NA, pjit_prefetch, rc), d2 = run_kernel(k, NB, pjit_prefetch, rc);
         uint32_t ai = (i2 - i1) / (NB - NA), ad = (d2 - d1) / (NB - NA);
         int same = 1; for (int i = 0; i < 8; i++) if (rb[i] != rc[i]) same = 0;

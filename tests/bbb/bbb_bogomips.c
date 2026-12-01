@@ -73,9 +73,9 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
     report("interp");
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+    pjit_translate_from(XLAT_FROM_DEFAULT);
     report("cached");
     printf("PASS\n");
     return 0;

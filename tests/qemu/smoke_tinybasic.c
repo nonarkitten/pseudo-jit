@@ -72,7 +72,7 @@ static int keep_cache;                              // 1: leave the translated b
 static unsigned run_guest(uint32_t threshold, uint32_t *cycles)
 {
     load_guest();
-    cpu->dr_threshold = threshold;
+    pjit_translate_from(threshold);
     cpu->trap_exit_mask = 0xFFFF;
     if (!keep_cache) pjit_cache_flush();
 #ifdef HIST

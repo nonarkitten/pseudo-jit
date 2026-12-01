@@ -20,13 +20,16 @@
 #endif
 extern void emit_opcode_table(void);
 #ifndef DRT
-#define DRT 0xF00000u
+#define DRT 0u                                      // pjit_translate_from(DRT): the platform's map decides; -DDRT=0xFFFFFFFFu interprets everything
 #endif
 #ifndef BREAK_AT
 #define BREAK_AT 0xF800F0u
 #endif
 
-uint32_t pjit_trace[0x80000 / 4] __attribute__((aligned(16))); uint32_t pjit_trace_pos; uint32_t pjit_trace_frz; uint16_t pjit_xmem[320]; uint32_t pjit_vdbg[512];
+#ifdef TRACE_RING
+uint32_t pjit_trace[0x80000 / 4] __attribute__((aligned(16)));             // the trace ring (runtime.s PJIT_ITRACE, runtime_dr.s PJIT_RTRACE; mk/board.mk sets TRACE_RING)
+#endif
+uint32_t pjit_trace_pos; uint32_t pjit_trace_frz; uint16_t pjit_xmem[320]; uint32_t pjit_vdbg[512];
 #ifdef PACE
 /* PACE=n: the interpreter runs against a virtual MC68000 clock at n percent of the host's bus clock (100 = a real 68000's pace; the bootloader measured the clock). pjit/runtime.s (PJIT_PACE) reads these big-endian: the table of estimated cycles per
    opcode word (platform/buffee/pace_tab.h, tools/data/gen_pace_tab.py), the ARM cycles per 68000 cycle and the virtual clock (a PMU cycle count). Interpreted code only: build with -DDRT=0xFFFFFFFFu. */
@@ -142,11 +145,11 @@ static void dump_state(void)
 
 int main(void)
 {
-    printf("=== Kickstart on PJIT ===\n");
+    buffee_info("=== Kickstart on PJIT ===\n");
     pjit_cache_init(BUFFEE_CACHE_TOP);
     cpu->trap_exit_mask = 0x8000;                    /* TRAP #15 stops the run: used for the ROM breakpoints below (patched into the DRAM copy of the ROM) */
     emit_opcode_table();
-    cpu->dr_threshold = DRT;
+    pjit_translate_from(DRT);
 #ifdef NOIRQ
     pjit_irq_enable(0);                              /* the guest never sees an interrupt: separates interrupt delivery from everything else */
 #else
@@ -158,7 +161,7 @@ int main(void)
     uint32_t ssp = __builtin_bswap32(*(const uint32_t *)rom), pc = __builtin_bswap32(*(const uint32_t *)(rom + 4));
     extern int buffee_rom_on_bus;
     if (buffee_rom_on_bus) printf("MapROM off: nothing copied, the ROM area is the host's bus\n");
-    else printf("ROM copied (%u ms, word sum %08X); version words %02X%02X %02X%02X; reset vectors SSP %08X PC %08X\n", (bbb_pmu_cycles() - t0) / 1000000, sum,
+    else buffee_info("ROM copied (%u ms, word sum %08X); version words %02X%02X %02X%02X; reset vectors SSP %08X PC %08X\n", (bbb_pmu_cycles() - t0) / 1000000, sum,
                 rom[12], rom[13], rom[14], rom[15], ssp, pc);
     /* A 68000 takes its reset vectors from $0 and $4 on the bus. In an Amiga the overlay puts the ROM's there (the image's, above). A host that boots its CPU from a
        program in RAM (a MiniMig in its boot phase: the vectors point into chip RAM) gets that program run, and its vectors are left alone; when it is done, the host
@@ -173,13 +176,6 @@ int main(void)
     pjit_set_sr(0x2700);
     cpu->irq_level = 0; cpu->irq_flag = 0;
     pjit_cache_flush();
-    for (uint32_t a = 0xF80000; a < 0x1000000; a += 0x10000) { }
-    static const uint32_t dumps[][2] = { { 0xF800C0, 0x60 }, { 0xF83600, 0x60 } };
-    for (int d = 0; d < 2; d++) {
-        printf("ROM %06X:", (unsigned)dumps[d][0]);
-        for (uint32_t i = 0; i < dumps[d][1]; i++) printf(" %02X", rom[dumps[d][0] - 0xF80000 + i]);
-        printf("\n");
-    }
     /* breakpoints: a TRAP #15 over the first halfword of an instruction in the DRAM copy of the ROM. They change the ROM's checksum (which the Kickstart tests first), so one
        long near the end is adjusted (one's complement sum) to keep it 0xFFFFFFFF. A hit prints the registers and the last interpreted instructions and stops. */
 #if defined(CLEAN) || defined(NOBP)
@@ -192,7 +188,7 @@ int main(void)
     for (int i = 0; bps[i]; i++) { uint8_t *bp = romp + (bps[i] - 0xF80000); saved[i] = bp[0] << 8 | bp[1]; bp[0] = 0x4E; bp[1] = 0x4F; }
     { uint32_t sum = 0; for (uint32_t o = 0; o < 0x80000; o += 4) sum = ec_add(sum, rd32(romp + o));
       uint32_t x = ec_add(rd32(romp + 0x7FFE8), ~sum); romp[0x7FFE8] = x >> 24; romp[0x7FFE9] = x >> 16; romp[0x7FFEA] = x >> 8; romp[0x7FFEB] = x;
-      sum = 0; for (uint32_t o = 0; o < 0x80000; o += 4) sum = ec_add(sum, rd32(romp + o)); printf("ROM sum with breakpoints: %08X\n", sum); }
+      sum = 0; for (uint32_t o = 0; o < 0x80000; o += 4) sum = ec_add(sum, rd32(romp + o)); if (bps[0]) printf("ROM sum with breakpoints: %08X\n", sum); }
     CP15DCacheCleanFlushBuff((uint32_t)romp, 0x80000);
 #if !defined(CLEAN) && !defined(NOTRACE)
 #ifdef WLOGALL
@@ -203,8 +199,8 @@ int main(void)
 #ifdef PACE
     { const volatile uint8_t *bi = BUFFEE_BOOTINFO;
       unsigned pace = *(const volatile uint32_t *)bi == 0x544F4F42u ? bi[11] : PACE;     /* bootinfo byte 11 = the EEPROM's pace percent (0 = off); without bootinfo the build's PACE */
-      if (ctl_pace((int)pace)) printf("[PACE] interpreted code (chip RAM, the Amiga window) paced to %u%% of an MC68000 (CPU %u MHz)\n", pace_pct, buffee_cpu_mhz());
-      else printf("[PACE] off\n"); }
+      if (ctl_pace((int)pace)) buffee_info("[PACE] interpreted code (chip RAM, the Amiga window) paced to %u%% of an MC68000 (CPU %u MHz)\n", pace_pct, buffee_cpu_mhz());
+      else buffee_info("[PACE] off\n"); }
 #endif
 #ifdef WTRACE
     buffee_trace_custom();                                              /* every CPU write to the custom chips faults and is logged (buffee_wl) */
@@ -212,7 +208,7 @@ int main(void)
 #if !defined(CLEAN) && defined(PCTRACE)
     cpu->prefetch_hook = (uint32_t)pjit_prefetch_trace;
 #endif      /* ring of (PC, opcode) of the interpreter */
-    printf("autoconfig space $E80000:"); for (uint32_t a = 0xE80000; a < 0xE80020; a += 2) printf(" %04X", read_BE_word(a)); printf("\n                  $E90000:"); for (uint32_t a = 0xE90000; a < 0xE90008; a += 2) printf(" %04X", read_BE_word(a)); printf("\n");
+    if (buffee_verbose) { printf("autoconfig space $E80000:"); for (uint32_t a = 0xE80000; a < 0xE80020; a += 2) printf(" %04X", read_BE_word(a)); printf("\n                  $E90000:"); for (uint32_t a = 0xE90000; a < 0xE90008; a += 2) printf(" %04X", read_BE_word(a)); printf("\n"); }
     printf("starting at $%08X\n", pc);
 #ifndef CLEAN
     sample_stop = SAMPLES; sample_verbose = SAMPV; buffee_sampler_start(500000000u);
@@ -285,8 +281,11 @@ int main(void)
           for (uint32_t j = n > 4096 ? n - 4096 : 0; j < n; j++) { uint32_t w = buffee_wlog[2 * (j & 4095)], a = w & 0xFFF; if ((a >= 0x040 && a < 0x060) || a == 0x096) { if (skip) { skip--; continue; } printf(" %03X=%X/%u", (unsigned)a, (unsigned)buffee_wlog[2 * (j & 4095) + 1], (unsigned)(w >> 28)); } }
           printf("\n"); }
         dump_state(); return 1; }
-    printf("pjit_run returned 0x%X at %06X; last instructions:", r, (unsigned)((uint32_t)cpu->pc - 2));
+    printf("pjit_run returned 0x%X at %06X", r, (unsigned)((uint32_t)cpu->pc - 2));
+#ifdef TRACE_RING
+    printf("; last instructions:");
     { uint32_t pos = pjit_trace_pos / 8; for (int j = 80; j >= 1; j--) { uint32_t e = ((pos - j) & 0xFFFF) * 2; printf(" %06X:%04X", (unsigned)__builtin_bswap32(pjit_trace[e]) & 0xFFFFFF, (unsigned)__builtin_bswap32(pjit_trace[e + 1]) & 0xFFFF); } }
+#endif
     printf("\n");
     if ((uint32_t)cpu->pc - 2 == 0xFBD400) { /* the reservation found a used byte: show the library base */
         printf("expansion base A6=%08X; A0=%08X D1=%04X; bytes from base+$58:\n", pjit_get_an(6), pjit_get_an(0), pjit_get_dn(1) & 0xFFFF);

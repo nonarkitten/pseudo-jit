@@ -77,6 +77,13 @@ static void sample_report(void)
         uint32_t *t = (uint32_t *)pjit_blk.bc.tags + 2 * i;
         if (t[0] && (pjit_blk.bc.hw - t[1]) <= pjit_blk.bc.mask) printf("[T] %08X %08X\n", t[0], ring + (t[1] & pjit_blk.bc.mask));
     }
+#ifdef DUMP_RING
+    for (uint32_t o = 0; o < DUMP_RING; o += 32) {                                   // the ring's first DUMP_RING bytes, for a disassembler on the host
+        printf("[R] %05X", (unsigned)o);
+        for (int w = 0; w < 8; w++) printf(" %08X", ((uint32_t *)(ring + o))[w]);
+        printf("\n");
+    }
+#endif
 #endif
     for (int i = 0; i < SAMPLE_SLOTS; i++) if (sample_tab[2 * i + 1]) printf("[S] %08X %u\n", sample_tab[2 * i], sample_tab[2 * i + 1]);     // everything, for offline aggregation
     for (int k = 0; k < 28; k++) {

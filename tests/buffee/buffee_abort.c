@@ -1,7 +1,7 @@
 /// @file buffee_abort.c
 /// @brief A data abort in guest code becomes a 68K exception: odd-address word / long accesses to the Amiga window are address errors (vector 3), accesses to unmapped addresses are bus
 ///        errors (vector 2). The guest installs both vectors; each handler records the group-0 frame (status word, access address, SR, PC) and resumes after the faulting instruction.
-///        Run interpreted (dr_threshold = ~0) and through the caches. make bundle-abort
+///        Run interpreted (pjit_translate_from(~0)) and through the caches. make bundle-abort
 #include <stdint.h>
 #include "pjit.h"
 #include "bbb.h"
@@ -68,7 +68,7 @@ static int run(const char *what, int interp)
     cpu->ssp = cpu->usp = __builtin_bswap32(GUEST_STACK);
     pjit_set_sr(0x2700);
     cpu->irq_level = 0; cpu->irq_flag = 0;
-    cpu->dr_threshold = interp ? ~0u : 0x01000000u;
+    pjit_translate_from(interp ? ~0u : 0x01000000u);
     pjit_cache_flush();
     uint32_t r = pjit_run((uint16_t *)GUEST_CODE);
     int bad = 0, k = 0;

@@ -49,7 +49,7 @@ int main(void)
     pad("after init (S, no IACK)", 1, 0);
     for (int pass = 0; pass < 2; pass++) {
     printf("-- %s\n", pass ? "translated" : "interpreted");
-    cpu->dr_threshold = pass ? 0x1000u : 0xFFFFFFFFu;
+    pjit_translate_from(pass ? 0x1000u : 0xFFFFFFFFu);
     /* the handlers: vector 33 (TRAP #1) samples and returns; vector 34 (TRAP #2) samples, sets S in the stacked SR and returns */
     cpu->vbr = GUEST_VEC;
     for (int v = 0; v < 64; v++) write_BE_long(GUEST_VEC + 4 * v, 0);

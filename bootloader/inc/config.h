@@ -13,8 +13,9 @@
 
 enum { MAPROM_OFF = 0, MAPROM_FLASH = 1, MAPROM_RAM = 2 };     /* where the ROM image comes from: nowhere (the Amiga's own ROM stays), the SPI flash, a copy of the Amiga's ROM */
 enum { RAM_OFF = 0, RAM_128M = 1, RAM_AUTOCONFIG = 2 };        /* unused: the guest RAM is described by mem_region[] */
-enum { BOOT_24BIT = 4, BOOT_NOSWAP = 8 };   /* BOOT_24BIT: the guest has 24 address lines (A24-A31 ignored, as on a 68000): the page table repeats the 16 MB space over the 4 GB.
-                                                BOOT_NOSWAP (the payload only, never stored): the board has no byte swapper. Bits 0 and 1 are unused. */
+enum { BOOT_VERBOSE = 1, BOOT_24BIT = 4, BOOT_NOSWAP = 8 };   /* BOOT_24BIT: the guest has 24 address lines (A24-A31 ignored, as on a 68000): the page table repeats the 16 MB space over the
+                                                4 GB. The payload only, never stored: BOOT_NOSWAP, the board has no byte swapper; BOOT_VERBOSE, the boot report is on (the payload prints its
+                                                start-up too). Bit 1 is unused. */
 
 typedef struct {
     /* integrity check of the EEPROM contents */

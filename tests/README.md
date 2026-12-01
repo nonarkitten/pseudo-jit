@@ -45,6 +45,7 @@ Timings move 5–10% with code alignment, so `tools/bbb/scan.sh` runs a build ov
 | `bbb_bogomips`, `bbb_branch`, `bbb_micro` | a delay loop; cycles and mispredicts per control-flow construct; the building blocks of the emitted sequences |
 | `bbb_opcost`, `bbb_wcet`, `bbb_claimcost`, `bbb_cadence` | the cached cost of single opcodes; best and worst latency of one instruction; where a line claim's cycles go; run-to-run and alignment determinism |
 | `bbb_chain`, `bbb_chain_prof` | first-run latency of the slot cache and the block runtime (with a PMU sampler) |
+| `bbb_firstop` | the first execution of code, interpreted and through the slot cache cold and warm: a new line, a new CLE, straight-line code run once, a loop run once |
 | `bbb_blocks`, `bbb_blocks_cf`, `bbb_blocks_sched` | hot straight-line segments of generated code as loops: raw, constant-folded, scheduled |
 | `bbb_dhcycles`, `bbb_mispred`, `bbb_tbsample`, `bbb_tbcycles` | PMU sampling profilers: where the cycles / mispredicts of Dhrystone and the BASIC interpreter happen |
 | `bbb_corpus` | the 68000 corpus (`tools/data/corpus.py`), cold and warm cycles per program |

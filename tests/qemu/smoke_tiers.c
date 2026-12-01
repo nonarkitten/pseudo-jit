@@ -58,7 +58,7 @@ static uint32_t run_at(uint8_t *at, const char *name, uint32_t thr, int mark)
     pjit_set_an(7, sp); cpu->ssp = cpu->usp = __builtin_bswap32(sp);
     pjit_set_sr(0x2700);
     put16(result, 0);
-    cpu->dr_threshold = thr;
+    pjit_translate_from(thr);
     tiers_mark(mark);
     uint32_t i0 = instr();
     uint32_t v = pjit_run((uint16_t *)at);
@@ -95,15 +95,15 @@ int main(void)
 #if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t c0 = pjit_blk.bc.cursor, t0 = pjit_blk.n_translated;
 #endif
-    run("cached, first", DR_THRESHOLD_DEFAULT, 20);
+    run("cached, first", XLAT_FROM_DEFAULT, 20);
 #if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t c1 = pjit_blk.bc.cursor, t1 = pjit_blk.n_translated;
 #endif
-    run("cached, second", DR_THRESHOLD_DEFAULT, 22);
-    run("cached, third", DR_THRESHOLD_DEFAULT, 24);
+    run("cached, second", XLAT_FROM_DEFAULT, 22);
+    run("cached, third", XLAT_FROM_DEFAULT, 24);
     run_at(base, "STOP alone, interpreted", 0xFFFFFFFFu, 30);
-    run_at(base, "STOP alone, cached", DR_THRESHOLD_DEFAULT, 32);
-    run_at(base, "STOP alone, cached", DR_THRESHOLD_DEFAULT, 34);
+    run_at(base, "STOP alone, cached", XLAT_FROM_DEFAULT, 32);
+    run_at(base, "STOP alone, cached", XLAT_FROM_DEFAULT, 34);
 
 #if !defined(PJIT_BLK) || defined(PJIT_TIER)
     { const uint8_t *h = (const uint8_t *)cpu->cache_data + (((uint32_t)prog & ((1u << DR_TAG_SHIFT) - 1)) << 3);

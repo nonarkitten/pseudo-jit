@@ -17,7 +17,8 @@ void PJITEraseSlot(int slot);
 const char* PJITSlotName(int slot);
 int  PJITFromMemory(const void* src, uint32_t len);        /* a bundle already in the DRAM, unpacked (not stored): 0 when it is ready to run */
 int  PJITReceive(void);                 /* the same over XMODEM */
-int  StageROM(void);                    /* the MapROM image into the DRAM and the boot information for the payload: 0 when done or not wanted */
+int  PreloadROM(void);                  /* a MapROM image from the flash into the DRAM ahead of StageROM (it uses no bus): 0 when done or not wanted */
+int  StageROM(void);                    /* the MapROM image into the DRAM (unless PreloadROM put it there) and the boot information for the payload: 0 when done or not wanted */
 void PJITRun(int clean_reset);          /* runs the loaded payload until it returns (ESC x3); clean_reset: pulse the Amiga's RESET and calibrate first */
 void PJITBoot(void);                    /* menu: load from the flash, stage, run with a clean reset */
 

@@ -4,6 +4,13 @@
 ///        and that the slots hold the linked form are checked, cold and warm. The same program is also built with BSR.W, JSR (A2) and JSR d16(A2).
 #include <stdint.h>
 #include "pjit.h"
+#if defined(PJIT_BLK) && !defined(PJIT_TIER)
+int main(void)
+{
+    printf("=== %s ===\nno slot cache in a block-only build: nothing to check\nPASS\n", "smoke_bsrb");
+    return 0;
+}
+#else
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -74,3 +81,4 @@ int main(void)
     qemu_exit();
     return failures != 0;
 }
+#endif

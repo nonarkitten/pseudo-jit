@@ -13,6 +13,6 @@ void __wrap_pjit_cache_init(uint32_t top)
 {
     (void)top;
     __real_pjit_cache_init(BUFFEE_CACHE_TOP);
-    cpu->xlat = 0; cpu->codebits = 0; cpu->codeexact = 0;                                   // no translate map: as on the BeagleBone, the test's own dr_threshold decides what is cached
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+    pjit_xlat_platform = 0; cpu->codebits = 0; cpu->codeexact = 0;                           // no platform map: as on the BeagleBone, the test's own pjit_translate_from decides what is cached
+    pjit_translate_from(XLAT_FROM_DEFAULT);
 }

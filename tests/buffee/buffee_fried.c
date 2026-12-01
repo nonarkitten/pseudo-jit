@@ -40,7 +40,7 @@
 ///
 /// Two modes (make golden (mk/qemu.mk)): -DGOLDEN_INTERP runs the whole suite through
 /// the interpretive runtime only; -DGOLDEN_DR makes every address cacheable
-/// (dr_threshold = 0) so it runs out of the direct-mapped DR cache.
+/// (pjit_translate_from(0)) so it runs out of the direct-mapped DR cache.
 #include <stdint.h>
 #include "pjit.h"
 #include "cp15.h"
@@ -50,7 +50,7 @@
 #include "buffee.h"
 
 // -DGOLDEN_DR: the same pjit_run() entry as GOLDEN_INTERP, but with every address
-// cacheable (dr_threshold = 0), so the suite runs out of the direct-mapped DR cache.
+// cacheable (pjit_translate_from(0)), so the suite runs out of the direct-mapped DR cache.
 #if !defined(GOLDEN_DR) && !defined(GOLDEN_INTERP)
 #define GOLDEN_INTERP 1
 #endif
@@ -162,9 +162,9 @@ int main(void)
     pjit_cache_init(BUFFEE_CACHE_TOP);
     pjit_irq_enable(0);
 #ifdef GOLDEN_DR
-    cpu->dr_threshold = 0;                      // everything is cacheable
+    pjit_translate_from(0);                      // everything is cacheable
 #else
-    cpu->dr_threshold = 0xFFFFFFFFu;            // nothing is: the interpreter only
+    pjit_translate_from(0xFFFFFFFFu);            // nothing is: the interpreter only
 #endif
     emit_opcode_table();
 

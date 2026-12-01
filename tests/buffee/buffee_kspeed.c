@@ -239,7 +239,7 @@ int main(void)
     pjit_cache_init(BUFFEE_CACHE_TOP);
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = 0x1000;                                                       /* the memory map decides what is translated */
+    pjit_translate_from(0x1000);                                                       /* the memory map decides what is translated */
     guest("code chip $40000+", 0x60000);                                              /* chip RAM (the data block is at $40000-$40FFF) */
     guest("code $210000", KIP);                                                       /* Kipper RAM on the bus, or host DRAM if a region covers it */
     scan("code $210000", KIP, 0x230000);                                               /* data in the same zone (host DRAM: no bus at all; Kipper: the bus) */

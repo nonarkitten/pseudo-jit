@@ -121,7 +121,7 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+    pjit_translate_from(XLAT_FROM_DEFAULT);
     pjit_irq_enable(1);
     cpu->vbr = (uint32_t)vectors;
     for (int v = 0; v < 64; v++) write_BE_long((uint32_t)&vectors[v], 0);

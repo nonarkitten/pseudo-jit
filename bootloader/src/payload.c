@@ -71,37 +71,53 @@ int PJITStore(int slot, const void* src, uint32_t len) {
 
 void PJITEraseSlot(int slot) { StoreErase(slot_off[slot]); }
 
+static uint32_t rom_preloaded;          /* the size of a flash ROM image PreloadROM put in place for the next StageROM, 0 for none */
+
+/* The flash's ROM image into its place in the staging megabyte (the rest reads 0xFF, as an empty bus does): its size, 0 when it is damaged or missing. */
+static uint32_t LoadFlashROM(void) {
+    uint32_t base = (uint32_t)settings.maprom_base_64k << 16, size = 1u << settings.maprom_size_log2, *sect = (uint32_t*)MAPROM_STAGE, i, n = 0;
+    double t0 = ReadDMTimerSeconds();
+    int rc;
+
+    if ((base & 0xFFFFFu) + size > 0x100000u || size < 0x10000u) { printf("MapROM: base %06lX size %lu KB does not fit one megabyte\n", (unsigned long)base, (unsigned long)(size >> 10)); return 0; }
+    for (i = 0; i < 0x100000u / 4; i++) sect[i] = 0xFFFFFFFFu;
+    rc = StoreLoad(STORE_ROM_OFF, STORE_ROM_MAX, STORE_MAGIC_ROM, (uint8_t*)(MAPROM_STAGE + (base & 0xFFFFFu)), &n, 0);
+    if (rc) { printf("MapROM: the ROM image in the flash is %s\n", rc == STORE_BAD_CRC ? "damaged (CRC)" : "not there"); return 0; }
+    info("MapROM: %lu bytes from the flash at %06lX in %0.3f s\n", (unsigned long)n, (unsigned long)base, ReadDMTimerSeconds() - t0);
+    return n;
+}
+
+int PreloadROM(void) {
+    rom_preloaded = settings.maprom_src == MAPROM_FLASH ? LoadFlashROM() : 0;
+    return settings.maprom_src == MAPROM_FLASH && !rom_preloaded ? -1 : 0;
+}
+
 int StageROM(void) {
     config_t *c = &settings;
     bootinfo_t bi = { BOOTINFO_MAGIC, c->maprom_base_64k, c->maprom_src, c->maprom_size_log2, c->ram_mode,
-                      c->boot_flags | BOOT_24BIT | (amiga_lanes == LANES_STRAIGHT ? BOOT_NOSWAP : 0), 0, c->pace, 0 };
+                      c->boot_flags | BOOT_24BIT | (amiga_lanes == LANES_STRAIGHT ? BOOT_NOSWAP : 0) | (console_verbose ? BOOT_VERBOSE : 0), 0, c->pace, 0 };
     uint32_t base = (uint32_t)c->maprom_base_64k << 16, size = 1u << c->maprom_size_log2;
-    uint32_t *sect = (uint32_t*)MAPROM_STAGE;
-    uint8_t *dst = (uint8_t*)(MAPROM_STAGE + (base & 0xFFFFFu));
-    uint32_t i, n = 0;
+    uint32_t *sect = (uint32_t*)MAPROM_STAGE, i;
     double t0;
-    int k, rc;
+    int k;
 
     bi.bus_hz = (uint32_t)(boot.bus_mhz * 1e6 + 0.5);
     bi.pjit_slot = pjit_slots.booted; bi.slot_state[0] = pjit_slots.state[0]; bi.slot_state[1] = pjit_slots.state[1]; bi.req_version = REQ_VERSION;
     bi.slot_seq[0] = pjit_slots.seq[0]; bi.slot_seq[1] = pjit_slots.seq[1];
     for (k = 0; k < 4; k++) { bi.region[k].base_mb = c->mem_region[k].base_mb; bi.region[k].size_log2 = c->mem_region[k].size_log2; bi.region[k].flags = c->mem_region[k].flags; }
-    if (c->maprom_src != MAPROM_OFF) {
+    if (c->maprom_src == MAPROM_FLASH) {
+        bi.rom_size = rom_preloaded ? rom_preloaded : LoadFlashROM();
+        rom_preloaded = 0;
+        if (!bi.rom_size) return -1;
+        bi.rom_staged = 1;
+    } else if (c->maprom_src != MAPROM_OFF) {
         if ((base & 0xFFFFFu) + size > 0x100000u || size < 0x10000u) { printf("MapROM: base %06lX size %lu KB does not fit one megabyte\n", (unsigned long)base, (unsigned long)(size >> 10)); return -1; }
         t0 = ReadDMTimerSeconds();
         for (i = 0; i < 0x100000u / 4; i++) sect[i] = 0xFFFFFFFFu;                       /* an empty bus reads 0xFF */
-        if (c->maprom_src == MAPROM_FLASH) {
-            rc = StoreLoad(STORE_ROM_OFF, STORE_ROM_MAX, STORE_MAGIC_ROM, dst, &n, 0);
-            if (rc) { printf("MapROM: the ROM image in the flash is %s\n", rc == STORE_BAD_CRC ? "damaged (CRC)" : "not there"); return -1; }
-            bi.rom_size = n;
-            info("MapROM: %lu bytes from the flash at %06lX", (unsigned long)n, (unsigned long)base);
-        } else {
-            if (AmigaCopyROM(dst, base, size)) return -1;
-            bi.rom_size = size;
-            info("MapROM: %lu KB copied from the Amiga's ROM at %06lX", (unsigned long)(size >> 10), (unsigned long)base);
-        }
+        if (AmigaCopyROM((uint8_t*)(MAPROM_STAGE + (base & 0xFFFFFu)), base, size)) return -1;
+        bi.rom_size = size;
+        info("MapROM: %lu KB copied from the Amiga's ROM at %06lX in %0.3f s\n", (unsigned long)(size >> 10), (unsigned long)base, ReadDMTimerSeconds() - t0);
         bi.rom_staged = 1;
-        info(" in %0.3f s\n", ReadDMTimerSeconds() - t0);
     }
     CP15DCacheCleanFlush();
     *BOOTINFO = bi;

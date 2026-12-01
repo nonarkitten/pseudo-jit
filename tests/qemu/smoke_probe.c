@@ -109,7 +109,7 @@ int main(void)
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifdef PJIT_TEST_NO_DR
-    cpu->dr_threshold = 0xFFFFFFFFu;
+    pjit_translate_from(0xFFFFFFFFu);
 #endif
     emit_opcode_table();
     for (uint32_t i = 0; i < sizeof(progmem) / 2; i++) wbe(&progmem[i], 0x4E71);

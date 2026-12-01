@@ -64,7 +64,7 @@ int main(void)
     { static const uint8_t events[4] = { PMU_INSTR, PMU_L1I_MISS, PMU_L1D_MISS, PMU_BR_MISPRED }; bbb_pmu_start(events); }                                   // the same line, another tag
     for (unsigned i = 0; i < sizeof(opcost_cases) / sizeof(opcost_cases[0]); i++) {
         const opcost_case_t *c = &opcost_cases[i];
-        cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+        pjit_translate_from(XLAT_FROM_DEFAULT);
         int32_t warm = slope100(P + 16, c);
         write_case(P + 16, c, 1);
         // fill: the line is claimed (TRAP at P translated), the case's entry is not
@@ -77,7 +77,7 @@ int main(void)
         // evict: Q's copy of the line owns it
         pjit_cache_flush(); write_case(Q + 16, c, 1); run_at(Q + 16); uint32_t evict = run_at(P + 16);
         write_case(P + 16, c, 1); pjit_cache_flush(); run_at(P + 16); CP15ICacheFlush(); CP15BranchPredictorInvalidate(); uint32_t icold = run_at(P + 16);
-        cpu->dr_threshold = 0xFFFFFFFFu; int32_t in = slope100(P + 16, c); cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+        pjit_translate_from(0xFFFFFFFFu); int32_t in = slope100(P + 16, c); pjit_translate_from(XLAT_FROM_DEFAULT);
         printf("[W] %04X %d %d %d %d %d %d\n", c->op, warm, (int)(fill - w1), (int)(claim - fill), (int)(evict - fill), (int)(icold - w1), in);
     }
 

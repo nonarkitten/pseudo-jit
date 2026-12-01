@@ -3,6 +3,13 @@
 ///        the first links, the second is left cold and translated by the next fill. Both calls must run right, cold and warm, and both end up linked.
 #include <stdint.h>
 #include "pjit.h"
+#if defined(PJIT_BLK) && !defined(PJIT_TIER)
+int main(void)
+{
+    printf("=== %s ===\nno slot cache in a block-only build: nothing to check\nPASS\n", "smoke_defer");
+    return 0;
+}
+#else
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -46,3 +53,4 @@ int main(void)
     qemu_exit();
     return failures != 0;
 }
+#endif

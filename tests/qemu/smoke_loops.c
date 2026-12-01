@@ -47,7 +47,7 @@ static void run(const prog_t *p, int slot, state_t *s, uint32_t thr)
     uint32_t sp = (uint32_t)stack_mem + sizeof stack_mem - 16;
     pjit_set_an(7, sp); cpu->ssp = cpu->usp = __builtin_bswap32(sp);
     pjit_set_sr(0x2700);
-    cpu->dr_threshold = thr;
+    pjit_translate_from(thr);
     pjit_cache_flush();
     pjit_run((uint16_t *)at);
     for (int i = 0; i < 8; i++) { s->d[i] = pjit_get_dn(i); s->a[i] = pjit_get_an(i); }
@@ -65,7 +65,7 @@ int main(void)
         static state_t a, b;
         run(&progs[k], k, &a, 0xFFFFFFFFu);
         uint32_t made0 = pjit_arena.comp[127];
-        run(&progs[k], k, &b, DR_THRESHOLD_DEFAULT);
+        run(&progs[k], k, &b, XLAT_FROM_DEFAULT);
         int bad = 0;
         for (int i = 0; i < 8; i++) { if (a.d[i] != b.d[i]) { printf("[TEST] %s: D%d interp %08X cached %08X FAIL\n", progs[k].name, i, a.d[i], b.d[i]); bad = 1; }
                                       if (i < 7 && a.a[i] != b.a[i] - 0 && !(i < 2)) { printf("[TEST] %s: A%d interp %08X cached %08X FAIL\n", progs[k].name, i, a.a[i], b.a[i]); bad = 1; } }

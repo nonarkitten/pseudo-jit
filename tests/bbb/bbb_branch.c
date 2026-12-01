@@ -121,9 +121,9 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT; report("cached");
+    pjit_translate_from(XLAT_FROM_DEFAULT); report("cached");
     run_scaling(0xD081, "ADD.L D1,D0 (bl body)"); run_scaling(0x7401, "MOVEQ #1,D2 (inline)"); run_scaling(0x2200, "MOVE.L D0,D1 (inline?)");
-    cpu->dr_threshold = 0xFFFFFFFFu;          report("interp");
+    pjit_translate_from(0xFFFFFFFFu);          report("interp");
     printf("PASS\n");
     return 0;
 }

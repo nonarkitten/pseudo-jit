@@ -48,7 +48,6 @@ void pjit_asm_offsets(void)
     DEFINE(CPU_LR,       CPU_OFF(lr));
     DEFINE(CPU_PC,       CPU_OFF(pc));
     DEFINE(CPU_TAGS,     CPU_OFF(tags));
-    DEFINE(CPU_DR_THRESHOLD, CPU_OFF(dr_threshold));
     DEFINE(CPU_SPILL,    CPU_OFF(spill));
     DEFINE(CPU_CACHE_DATA, CPU_OFF(cache_data));
     DEFINE(CPU_DRSR,     CPU_OFF(drsr));

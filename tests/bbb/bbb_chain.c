@@ -104,7 +104,7 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    cpu->dr_threshold = DR_THRESHOLD_DEFAULT;
+    pjit_translate_from(XLAT_FROM_DEFAULT);
     { static const uint8_t events[4] = { PMU_INSTR, PMU_L1I_MISS, PMU_L1D_MISS, PMU_BR_MISPRED }; bbb_pmu_start(events); }
     uint8_t *P = code + 0x1000;
     static const struct { int n, u; const char *name; } cases[] = {
