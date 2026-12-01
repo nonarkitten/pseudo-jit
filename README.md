@@ -40,7 +40,7 @@ At 412 DMIPS  there's not much left on the table for performance. There are plen
 
 ## Where to start
 
-If you're new to the project, head over to **[Getting Started](https://github.com/nonarkitten/pseudo-jit/wiki/getting-started.md)** or explore  **[the Wiki](https://github.com/nonarkitten/pseudo-jit/wiki)** for more information.
+If you're new to the project, head over to **https://github.com/nonarkitten/pseudo-jit/wiki/Bring-up-over-UART** or explore  **[the Wiki](https://github.com/nonarkitten/pseudo-jit/wiki)** for more information.
 
 ## Building in one minute
 
