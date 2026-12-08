@@ -46,7 +46,7 @@ class ComplexMixin:
         dEA = 0x80 | ((op & 0xE00) >> 9)
         if not self.legacy and not (
             self.pin and (op & 0xE00) == 0
-        ):  # (the pinned D0 as the dividend has no address for the shared routine: the flat form)
+        ):  # (D0 in r4 as the dividend has no address for the shared routine: the flat form)
             # the target layout: the opcode's own words load the divisor into r1 and name the dividend
             # register (r2 = n); ONE routine per signedness does the rest, so the DIV
             # family is two routines instead of a body per opcode
@@ -129,7 +129,7 @@ class ComplexMixin:
         to_mem = bool(op & 0x80)
         d = self.D0 + dreg * 4 + (4 - nb)
         w = [add(2, a, ("reg", 1))]
-        # the pinned D0 goes through its slot in cpu_t (stored first: MOVEP.W keeps the upper half)
+        # D0 in r4 goes through its slot in cpu_t (stored first: MOVEP.W keeps the upper half)
         spill = self.pin and dreg == 0
         if spill:
             w.append(str_(4, 5, self.D0))
@@ -150,7 +150,7 @@ class ComplexMixin:
             return [nop(), sym("movem_sp_restore" if to_reg else "movem_sp_save")]
         if (
             not self.legacy and not self.pin and ((to_reg and mode == 3) or (not to_reg and mode == 4))
-        ):  # (the shared routine is entered with `add r4,pc,#0`: r4 is D0 when it is pinned)
+        ):  # (the shared routine is entered with `add r4,pc,#0`: r4 is D0 in block code's sequences)
             # the target layout: the register list runs in a routine shared by every address register (base
             # address in r2, called with `add r4,pc,#0 ; b`, returns with `bx r4`);
             # the opcode's own words copy the base in and the final address back out. The flat sequence (what
@@ -165,7 +165,7 @@ class ComplexMixin:
             w = [mrs(3)]
             for i in range(8):
                 if self.pin and i == 0:
-                    # the pinned D0: straight into r4
+                    # D0 in r4: straight into r4
                     w += [
                         ror1(),
                         (
@@ -297,7 +297,7 @@ class ComplexMixin:
                 mov(6 + d, ("reg", 1)),
             ]
         else:
-            # (the pinned D0: the helpers save r4 in cpu->r0 first and restore it last, so a destination
+            # (D0 in r4: the helpers save r4 in cpu->r0 first and restore it last, so a destination
             # pointer to that slot's low byte updates D0)
             w = (self.dload(0, s, 1, False) if s == 0 and self.pin else [ldrb(0, 5, s * 4 + 3 + self.D0)]) + [
                 self._cpu_addr(1, self.o["CPU_R0"] + 3 if self.pin and d == 0 else self.D0 + d * 4 + 3)

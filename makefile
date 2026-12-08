@@ -11,7 +11,7 @@
 #      mk/board.mk   BeagleBone images, Buffee payloads and bundles, the bootloader, `make firmware`
 #
 #  Everything is written to build/<VARIANT>/ (git-ignored).  A VARIANT is one build configuration; give every configuration that
-#  changes the generated tables its own name (`make VARIANT=lazy X_LAZY=1 test`).  Changed compiler flags are noticed inside a
+#  changes the generated tables its own name (`make VARIANT=t1 TIER_T=1 test`).  Changed compiler flags are noticed inside a
 #  variant (flag stamps), so `make BLK_CEXTRA=-DFOO bbb-bbb_dhrystone` rebuilds what the flag touches.
 #
 #  Needs GNU make 3.81 or newer, arm-none-eabi-gcc and qemu-system-arm (`make toolchain-check`), and a Python virtual environment for
@@ -29,30 +29,16 @@ VARIANT ?= default
 BUILD   ?= build/$(VARIANT)
 
 # the translator's build switches (docs/design/TIERING.md, docs/design/BLOCK_RUNTIME.md)
-PIN_D0 ?= 1
-X_LAZY ?= 0
-BLK    ?= 0
-TIER   ?= $(if $(filter 1,$(BLK)),0,1)
 TIER_T ?= 64
 TIER_EXTRA ?=
-COMPACT ?= $(if $(filter 1,$(PIN_D0)),0,1)
-BLK_LIVE ?= 1
-BLK_FWD ?= 1
-BLK_INLINE_RTS ?= 1
-BLK_INLINE_GOTO ?= 0
-BLK_FOLD ?= 1
 BLK_ALIGN ?= 16
-BLK_SCHED ?= 1
 BLK_SCHED_MAX ?= 1000000
 BLK_SCHED_MIN ?= 0
 BLK_SCHED_LOG ?= 0
 BLK_PROF ?= 0
-#   PIN_D0    1: D0 lives in r4 in every mode and tier (0: r4 is a second link register)
-#   X_LAZY    1: pure X producers do not save X (a speed / exactness trade; off)
 #   FC        1: every SR write updates the FC2 (supervisor) GPIO -- Buffee.  Set by the Buffee goals; FC_KNOB is the value in use
-#   BLK       1: the block runtime alone (pjit/blk.s).   TIER 1 (default): slot cache first, hot code promoted to blocks.  Both 0: slots only
 #   TIER_T    taken-transfer events at one target before it is promoted to a block (1..64)
-#   BLK_*     block-runtime switches, each measured on the board; the defaults are the winners (docs/design/BLOCK_RUNTIME.md)
+#   BLK_*     the block translator's debugging aids and the ring's alignment (pjit/blk.s)
 
 EXTRA_CFLAGS ?=
 BLK_CEXTRA ?=
@@ -67,10 +53,6 @@ ASX ?=
 FC_KNOB := $(if $(filter command line environment,$(origin FC)),$(FC),$(if $(BOARD_GOALS),1,0))
 
 JOBS ?= $(shell sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
-
-ifeq ($(BLK)$(TIER),11)
-$(error BLK=1 and TIER=1 are different builds)
-endif
 
 # ---- toolchain -------------------------------------------------------------------------------------------------------------------
 CROSS    ?= arm-none-eabi-
@@ -141,5 +123,5 @@ help:
 	@echo "  Amiga programs     amiga (build/amiga/buffee)   amiga-test (on the golden core, a simulated board)   adf (a bootable floppy with the command and PJIT)"
 	@echo "  housekeeping       venv   toolchain-check   clean   distclean"
 	@echo
-	@echo "  Knobs: VARIANT PIN_D0 X_LAZY FC BLK TIER TIER_T BLK_* EXTRA_CFLAGS BLK_CEXTRA BBB_ASEXTRA      (documented at the top of this file)"
+	@echo "  Knobs: VARIANT FC TIER_T BLK_* EXTRA_CFLAGS BLK_CEXTRA BBB_ASEXTRA      (documented at the top of this file)"
 	@echo "  Docs:  docs/README.md    docs/building.md    docs/getting-started.md"

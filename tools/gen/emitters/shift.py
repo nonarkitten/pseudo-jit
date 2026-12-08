@@ -181,10 +181,10 @@ class ShiftMixin:
                 w += [uxth(0, 0), lsr(0, 0, 1, s=True)]
             else:
                 w.append(mov(0, ("reg", 0, "asr", 1), s=True))
-            return w + self.ea_store(dEA, 0, 2, True) + self.save_x(False) + [bx("lr")]
+            return w + self.ea_store(dEA, 0, 2, True) + self.save_x() + [bx("lr")]
         w = r[0] + [mov(1, ("imm", 1))] + self.shift_core(op, 16) + self.ea_store(dEA, 0, 2, True)
         if op not in ("rol", "ror"):
-            w += self.save_x(op in ("roxl", "roxr"))  # ROXL/ROXR read X, so their X out feeds the next one
+            w += self.save_x()
         return w + [bx("lr")]
 
     def _reg_shift(self, opcode, pair):
@@ -195,7 +195,7 @@ class ShiftMixin:
         reg_count = bool(opcode & 0x20)
         w = []
         fast = reg_count and (op in ("lsl", "asl", "asr", "ror") or (op == "lsr" and width == 32))
-        # (the pinned D0 has no address for the routine to index: the flat form)
+        # (D0 in r4 has no address for the routine to index: the flat form)
         split = reg_count and not self.legacy and not (self.pin and (dEA & 7) == 0)
         # the target layout: own words = the count register's load and the operand register's number; the
         # routine indexes by it
@@ -246,7 +246,7 @@ class ShiftMixin:
                 w.append(lsr(0, 0, n, s=True))
             else:
                 w.append(mov(0, ("reg", 0, "asr", n), s=True))
-            w += self.ea_store(dEA, 0, 2, True) + self.save_x(False)
+            w += self.ea_store(dEA, 0, 2, True) + self.save_x()
             return w + [bx("lr")]
         w += r[0]
         sets_x = op not in ("rol", "ror")
@@ -269,7 +269,7 @@ class ShiftMixin:
                 w.append(mov(3, ("rsh", 3 if shl else 0, "lsl", 1), s=True))
             else:
                 w.append(mov(3, ("rsh", 0, op, 1), s=True))
-            w += self.save_x(True)
+            w += self.save_x()
         w += self.shift_core(op, width, reg_count) + store
         if fast:
             pass
@@ -294,5 +294,5 @@ class ShiftMixin:
                 ]
             w += [dp("bic", 2, 2, ("imm", 0x20000000), cond="ne"), msr_f(2)]
         elif sets_x:
-            w += self.save_x(op in ("roxl", "roxr"))
+            w += self.save_x()
         return Seq(own + w + [bx("lr")], split=len(own)) if split else w + [bx("lr")]

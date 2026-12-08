@@ -69,7 +69,7 @@ int main(void)
         write_case(P + 16, c, 1);
         // fill: the line is claimed (TRAP at P translated), the case's entry is not
         write_case(P + 16, c, 1); pjit_cache_flush(); put16(P, 0, 0x4E4F); run_at(P);       // (code is written before the line is claimed: the cache does not follow self-modifying code)
-        if (dbg) for (int hw = 0; hw < 12; hw++) { const uint32_t *q = (const uint32_t *)((uint32_t)cpu->cache_data + ((((uint32_t)P + hw * 2) & 0x7FFFFu) << 3)); printf("[DUMP] hw%02d %08X %08X %08X %08X\n", hw, (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3]); }
+        if (dbg) for (int hw = 0; hw < 12; hw++) { const uint32_t *q = (const uint32_t *)PJIT_SLOT_OF((uint32_t)P + hw * 2); printf("[DUMP] hw%02d %08X %08X %08X %08X\n", hw, (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3]); }
         uint32_t e0[4]; for (int e = 0; e < 4; e++) e0[e] = bbb_pmu_event(e);
         uint32_t fill = run_at(P + 16);
         if (c->op == 0x1430 || c->op == 0x1030 || c->op == 0x1010) printf("[PMU] %04X fill: %u ARM instructions, L1I misses %u, L1D misses %u, mispredicts %u, cycles %u\n", c->op, (unsigned)(bbb_pmu_event(0) - e0[0]), (unsigned)(bbb_pmu_event(1) - e0[1]), (unsigned)(bbb_pmu_event(2) - e0[2]), (unsigned)(bbb_pmu_event(3) - e0[3]), (unsigned)fill); uint32_t w1 = best5(P + 16);

@@ -8,8 +8,8 @@ big-endian data."""
 
 import struct, os
 
-# D0 lives in r4 (tools/gen/gen.py PIN_D0): it goes in and comes out there, cpu_t's slot is a decoy
-PIN_D0 = os.environ.get("PJIT_PIN_D0", "1") == "1"
+# with PJIT_D0_R4=1 (the block code's sequences) D0 lives in r4: it goes in and comes out there, cpu_t's slot is a decoy
+D0_R4 = os.environ.get("PJIT_D0_R4", "0") == "1"
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR
 from unicorn.arm_const import *
 
@@ -33,7 +33,7 @@ class Sim:
         # the runtime helper routines (make check-gen builds host/helpers.bin), for sequences that branch to
         # them
         try:
-            # the build directory whose helper routines run (a pinned-D0 build has its own)
+            # the build directory whose helper routines run
             B = os.path.join(os.environ.get("PJIT_BUILD", "build/default"), "host")
             blob = open(B + "/helpers.bin", "rb").read()
             self.uc_helpers = blob
@@ -95,6 +95,8 @@ class Sim:
         kind, cond, name = w
         if isinstance(name, tuple):
             name = next((n for n in name if n in self.sym), name[0])
+        if D0_R4 and name + "_r4" in self.sym:
+            name += "_r4"  # block code's MOVEM helpers (pjit/handle_movem_r4.s)
         # a runtime routine we do not model (pjit_goto, the irq stubs): a page of undefined instructions, so
         # running into one fails loudly
         target = self.sym.get(name, UNRESOLVED)
@@ -145,7 +147,7 @@ class Sim:
         entry = self.slot[key]
         for i in range(8):
             uc.mem_write(
-                self.r5 + self.d0 + 4 * i, struct.pack(">I", d[i] if not (PIN_D0 and i == 0) else 0xCAFEBABE)
+                self.r5 + self.d0 + 4 * i, struct.pack(">I", d[i] if not (D0_R4 and i == 0) else 0xCAFEBABE)
             )
         # a decoy: X is in GE now, so a sequence that reads this byte gets the wrong X
         uc.mem_write(self.r5 + self.xb, bytes([(0 if ccr & 0x10 else 0x10) | (x_garbage & 0x0F)]))
@@ -167,7 +169,7 @@ class Sim:
             uc.reg_write(r, v)
         for r in (UC_ARM_REG_R0, UC_ARM_REG_R3, UC_ARM_REG_R4):
             uc.reg_write(r, 0xDEADBEEF)
-        if PIN_D0:
+        if D0_R4:
             uc.reg_write(UC_ARM_REG_R4, d[0])
         uc.reg_write(UC_ARM_REG_R1, r1)
         uc.reg_write(UC_ARM_REG_R2, r2)  # the fill's prefix: source / destination extension value
@@ -184,7 +186,7 @@ class Sim:
         cp = uc.reg_read(UC_ARM_REG_CPSR)
         dd = [struct.unpack(">I", bytes(uc.mem_read(self.r5 + self.d0 + 4 * i, 4)))[0] for i in range(8)]
         aa = [uc.reg_read(r) for r in regs]
-        if PIN_D0:
+        if D0_R4:
             dd[0] = uc.reg_read(UC_ARM_REG_R4)
         x = 0 if (cp >> 16) & 1 else 1  # GE0 is set when X is clear
         garea = bytes(uc.mem_read(0x4000, 0x1000))

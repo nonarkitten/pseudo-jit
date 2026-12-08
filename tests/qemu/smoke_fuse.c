@@ -1,6 +1,6 @@
 /// @file smoke_fuse.c
 /// @brief The string loops: MOVE.x (An)+,(Am)+ followed by DBF Dk back to it (any size), or (bytes) by BNE.S back to it, which the slot cache compacts
-///        (compact_try) and blocks translate. Checked against a plain C model: the copied bytes, both address registers, the counter (low word 0xFFFF, upper word kept), the flags
+///        and blocks translate. Checked against a plain C model: the copied bytes, both address registers, the counter (low word 0xFFFF, upper word kept), the flags
 ///        (N and Z from the last byte, V and C clear, X untouched), a jump straight into the DBF. The results must be the same whatever translates the loop.
 #include <stdint.h>
 #include "pjit.h"
@@ -21,17 +21,9 @@ static void check(const char *what, uint32_t got, uint32_t want)
     if (!ok) { printf("[TEST] %-60s got 0x%08X want 0x%08X FAIL\n", what, got, want); failures++; }
 }
 static void put(int i, uint16_t w) { uint8_t *b = (uint8_t *)&program[i]; b[0] = w >> 8; b[1] = (uint8_t)w; }
-static int fused(int idx)       // is the MOVE slot (guest halfword idx of the program) a `b` into the fuse area?
-{
-    const uint32_t *q = (const uint32_t *)((uint32_t)cpu->cache_data + ((((uint32_t)program + 2 * idx) & 0x7FFFFu) << 3));
-    if ((q[0] >> 24) != 0xEA) return 0;
-    uint32_t t = (uint32_t)q + 8 + ((uint32_t)((int32_t)(q[0] << 8) >> 8) << 2);
-    return t >= (uint32_t)pjit_arena.fuse && t < (uint32_t)pjit_arena.fuse + sizeof(pjit_arena.fuse);
-}
-
 /// size: 1 = .B, 2 = .L, 3 = .W (the opcode's size nibble); kind 0: DBF Dk (n + 1 elements); kind 1: BNE.S (bytes, until the NUL); kind 2: DBF entered by
 /// jumping straight to it (one element fewer)
-static void run(const char *name, int kind, int size, int n, int m, int k, int count, int want_fused)
+static void run(const char *name, int kind, int size, int n, int m, int k, int count)
 {
     int e = size == 1 ? 1 : size == 2 ? 4 : 2;                      // bytes per element
     int so = e == 1 ? 5 : 8, dop = e == 1 ? 9 : 16;                 // where in src[] / dst[] the copy starts (aligned for .W / .L)
@@ -65,9 +57,7 @@ static void run(const char *name, int kind, int size, int n, int m, int k, int c
     uint32_t top = 1u << (8 * e - 1);
     uint32_t ccr = len == 0 ? 0 : ((last & top) ? 8 : 0) | (last == 0 ? 4 : 0);    // (no MOVE ran: the flags are as they were)
     check(name, pjit_get_sr() & 0x1F, 0x10 | ccr);                  // X kept, N / Z from the last element, V and C clear
-    int f = fused(kind == 2 ? 1 : 0);
-    (void)want_fused;                                           // (the idiom recogniser is off: the loop compactor turns these into blocks, which smoke_loops checks)
-    printf("[INFO] %-50s %d elements, fused %d\n", name, len, f);
+    printf("[INFO] %-50s %d elements\n", name, len);
 }
 
 
@@ -104,8 +94,7 @@ static void run_cmp(const char *name, const uint8_t *sa, const uint8_t *sb, int 
     check(name, pjit_get_an(n), a_a + k);
     check(name, pjit_get_an(m), a_b + k);
     check(name, pjit_get_sr() & 0x1F, 0x10 | ccr);
-    int f = fused(0);
-    printf("[INFO] %-50s %s after %u bytes, fused %d\n", name, mism ? "mismatch" : "equal", (unsigned)k, f);
+    printf("[INFO] %-50s %s after %u bytes\n", name, mism ? "mismatch" : "equal", (unsigned)k);
 }
 
 int main(void)
@@ -114,22 +103,22 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
-    run("DBF.B, 1 byte (count 0)", 0, 1, 1, 0, 0, 0, 1);
-    run("DBF.B, 5 bytes", 0, 1, 1, 0, 0, 4, 1);
-    run("DBF.B, 300 bytes (count over 255)", 0, 1, 1, 0, 3, 299, 1);
-    run("DBF.B, A6 -> A5, D7", 0, 1, 6, 5, 7, 40, 1);
-    run("DBF.B, A2 -> A3, D2", 0, 1, 2, 3, 2, 17, 1);
-    run("BNE.B until the NUL, 12 bytes", 1, 1, 1, 0, 0, 12, 1);
-    run("BNE.B until the NUL, 1 byte (an empty string)", 1, 1, 1, 0, 0, 1, 1);
-    run("DBF.B entered at the DBF", 2, 1, 1, 0, 0, 6, 1);
-    run("DBF.B entered at the DBF, count 0 (no MOVE runs)", 2, 1, 1, 0, 0, 0, -1);
-    run("DBF.B entered at the DBF, count 1", 2, 1, 1, 0, 0, 1, 1);
-    run("DBF.L, 1 longword", 0, 2, 1, 0, 0, 0, 1);
-    run("DBF.L, 60 longwords", 0, 2, 1, 0, 0, 59, 1);
-    run("DBF.L, A4 -> A3, D6", 0, 2, 4, 3, 6, 20, 1);
-    run("DBF.W, 1 word", 0, 3, 1, 0, 0, 0, 1);
-    run("DBF.W, 90 words", 0, 3, 1, 0, 3, 89, 1);
-    run("DBF.L entered at the DBF", 2, 2, 1, 0, 0, 9, 1);
+    run("DBF.B, 1 byte (count 0)", 0, 1, 1, 0, 0, 0);
+    run("DBF.B, 5 bytes", 0, 1, 1, 0, 0, 4);
+    run("DBF.B, 300 bytes (count over 255)", 0, 1, 1, 0, 3, 299);
+    run("DBF.B, A6 -> A5, D7", 0, 1, 6, 5, 7, 40);
+    run("DBF.B, A2 -> A3, D2", 0, 1, 2, 3, 2, 17);
+    run("BNE.B until the NUL, 12 bytes", 1, 1, 1, 0, 0, 12);
+    run("BNE.B until the NUL, 1 byte (an empty string)", 1, 1, 1, 0, 0, 1);
+    run("DBF.B entered at the DBF", 2, 1, 1, 0, 0, 6);
+    run("DBF.B entered at the DBF, count 0 (no MOVE runs)", 2, 1, 1, 0, 0, 0);
+    run("DBF.B entered at the DBF, count 1", 2, 1, 1, 0, 0, 1);
+    run("DBF.L, 1 longword", 0, 2, 1, 0, 0, 0);
+    run("DBF.L, 60 longwords", 0, 2, 1, 0, 0, 59);
+    run("DBF.L, A4 -> A3, D6", 0, 2, 4, 3, 6, 20);
+    run("DBF.W, 1 word", 0, 3, 1, 0, 0, 0);
+    run("DBF.W, 90 words", 0, 3, 1, 0, 3, 89);
+    run("DBF.L entered at the DBF", 2, 2, 1, 0, 0, 9);
     {
         static const uint8_t eq[64] = "hello, world", ne3[64] = "helmo, world", e0[64] = "", hi[64] = { 0x41, 0x80, 0x33 }, lo[64] = { 0x41, 0x7F, 0x33 };
         static const uint8_t long1[64] = "DHRYSTONE PROGRAM, 2'ND STRING", long2[64] = "DHRYSTONE PROGRAM, 2'ND STRINGX";

@@ -2,15 +2,10 @@
 /// @brief BSR.B (a one-halfword call) is a linked call in the slot cache: the slot loads the return address, pushes it and `bl`s straight to the target
 ///        (`movw ; movt ; str ; bl target`). Three calls to a subroutine that itself calls another with BSR.B and returns with RTS; the result, the stack pointer
 ///        and that the slots hold the linked form are checked, cold and warm. The same program is also built with BSR.W, JSR (A2) and JSR d16(A2).
+///        With 2-word slots the linked forms do not fit a 1-word instruction: the BSR.B's slot is `mov r1, #disp ; bl pjit_d_bsr` (its core pushes and goes
+///        through the router), and JSR (An) goes through the router too.
 #include <stdint.h>
 #include "pjit.h"
-#if defined(PJIT_BLK) && !defined(PJIT_TIER)
-int main(void)
-{
-    printf("=== %s ===\nno slot cache in a block-only build: nothing to check\nPASS\n", "smoke_bsrb");
-    return 0;
-}
-#else
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -24,7 +19,7 @@ static void check(const char *what, uint32_t got, uint32_t want)
     if (got != want) { printf("[TEST] %-50s got 0x%08X want 0x%08X FAIL\n", what, got, want); failures++; }
 }
 static void put(int i, uint16_t w) { uint8_t *b = (uint8_t *)&program[i]; b[0] = w >> 8; b[1] = (uint8_t)w; }
-static const uint32_t *slot(int hw) { return (const uint32_t *)((uint32_t)cpu->cache_data + ((((uint32_t)program + 2 * hw) & 0x7FFFFu) << 3)); }
+static const uint32_t *slot(int hw) { return (const uint32_t *)PJIT_SLOT_OF((uint32_t)program + 2 * hw); }
 
 /// the same program with BSR.B (1 halfword per call) or BSR.W (2): main at 0, sub at 16, sub2 at 24 (halfword indexes)
 static int ncalls = 3;
@@ -71,8 +66,8 @@ int main(void)
         }
         const uint32_t *q = slot(1);
         printf("[INFO] %d: first call slot: %08X %08X %08X %08X\n", word, (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3]);
-        if (!word && !(q[2] == 0xE52D0004u && (q[3] >> 24) == 0xEB)) { printf("[TEST] the BSR.B slot is not the linked form (push ; bl target) FAIL\n"); failures++; }
-        if (word >= 2) {                                    // JSR (An): `movw ; movt ; bl pjit_jsr_ind` ends the span
+        if (!word && !((q[0] & 0xFFFFF000u) == 0xE3A01000u && (q[1] >> 24) == 0xEB)) { printf("[TEST] the BSR.B slot is not `mov r1, #disp ; bl pjit_d_bsr` FAIL\n"); failures++; }
+        if (DR_SLOT_SHIFT == 4 && word >= 2) {              // JSR (An): `movw ; movt ; bl pjit_jsr_ind` ends the span
             const uint32_t *e = slot(word == 2 ? 1 : 2);
             if (!((e[2] >> 20) == 0xE34 && (e[3] >> 24) == 0xEB)) { printf("[TEST] the JSR (An) span does not end in movt ; bl FAIL\n"); failures++; }
         }
@@ -81,4 +76,3 @@ int main(void)
     qemu_exit();
     return failures != 0;
 }
-#endif

@@ -23,7 +23,7 @@
 // R1      T1   the source extension value (an immediate, an address, or a displacement + index) that the translated prefix computed; scratch
 // R2      T2   the same for the destination
 // R3      T3   scratch
-// R4      D0   guest D0 (pin-d0, the default; without it a scratch register). cpu_state.d0 is the master copy only while the guest is parked
+// R4      D0   guest D0 in block code; the interpreter's second link register and the slots' scratch, where D0 lives in cpu_state (docs/design/BLOCK_RUNTIME.md)
 // R5      CPU  the dispatch table, with cpu_t just below it (every cpu_t field is at a negative offset)
 // R6-R13  A0-A7  address registers (A7 is the ARM stack pointer; A6 = R12 is clobbered by calls)
 // R14 LR       the next instruction (interpreter: the prefetch handler)
@@ -39,6 +39,9 @@
 /// A double fault: a bus or address error whose handler address (its vector) is odd, where a 68000 halts. pjit_run() returns it with the handler's address in
 /// cpu->r0 and the vector in cpu->r1, the registers and SR as they were when that exception came, and no frame pushed.
 #define PJIT_VEC_HALT 0x10C
+/// Not raised by the guest: `svc #PJIT_VEC_INTERP` in an instruction's first slot runs that instruction in the interpreter, then goes on through the router
+/// (2-word slots: an instruction whose code does not fit them).
+#define PJIT_VEC_INTERP 0x120
 
 typedef enum {
     RESET_SP,       // 0  Initial stack pointer
@@ -140,7 +143,7 @@ typedef struct {
 
     // Pointers to everything
     uint32_t*  cache_data;   // the DR cache: DR_CACHE_BYTES of translated code, direct-mapped (see below)
-    uint32_t* opcode_table;  // the DT: four ARM words per opcode (pjit_arena.dt)
+    uint32_t* opcode_table;  // the DT: DR_DT_BYTES (four ARM words) per opcode (pjit_arena.dt)
     uint16_t* ot;            // the offset table: one 16-bit entry per opcode (pjit_arena.ot)
     uint32_t* drsr;          // base of the dynamic-recompilation semantic routines
 
@@ -156,12 +159,8 @@ typedef struct {
     // guest (bit n = TRAP #n); the vector number is its return value. Default
     // 0x8000 (TRAP #15), set by pjit_cache_init(). The golden harness widens it.
     uint32_t trap_exit_mask;
-    // Interrupts (pjit/runtime.s, pjit_irq_entry): the highest 68K interrupt level (1-7)
-    // posted and not yet delivered, and, in the slot-cache-only build (interrupt windows, no latch),
-    // where the host IRQ landed (a window in the interpreter's prefetch handler or the slot router);
-    // 0 in the builds with the latch (docs/design/TIERING.md), where the guest resumes at cpu->ipc.
+    // Interrupts (pjit/runtime.s, pjit_irq_entry): the highest 68K interrupt level (1-7) posted and not yet delivered.
     uint32_t irq_level;
-    uint32_t irq_site;
     // Block runtime (PJIT_BLK): 1 when a posted level beats the SR mask -- set by the IRQ latch (pjit_irq_entry), polled by the router and the backward exit stubs, cleared by whoever polls.
     uint32_t irq_flag;
     uint32_t flush_req;     // nonzero: translated code may be stale (a guest write hit a page that holds code, platform/buffee/buffee.c): the router flushes both tiers at its next entry (pjit_post_flush)
@@ -169,10 +168,7 @@ typedef struct {
     uint32_t xlat;          // the translate map, never 0 (pjit_translate_from): 4096 halfwords, one per guest megabyte: 0 = code there is not translated (the interpreter runs it), else, in the platform's map, 1 + the megabyte's index in its tracked space (code bitmaps: a guest address is (index << 20) | its low 20 bits)
     uint32_t codebits;      // the platform's bitmap of 128-byte guest lines that hold translated code (pjit_platform_code), tested by the slot router before a line claim; 0 = no tracking
     uint32_t irq_unmask;    // 0x80 when pjit_irq_enable(1): the block runtime clears the I bit of CPSR on every way into guest code (a byte: read big-endian too)
-    // Interrupt windows (see pjit_irq_enable): off = the guest never sees a host IRQ and pays
-    // nothing for the possibility; prefetch_hook is what interpretive code returns to between
-    // instructions (LR), with or without the window.
-    uint32_t irq_windows;
+    // What interpretive code returns to between instructions (LR): the prefetch handler, with the interrupt poll when interrupts are on (pjit_irq_enable).
     uint32_t prefetch_hook;
     // Byte-swapped pointers for the router's flag-free fast path, which runs big-endian like the guest (a pointer loaded there
     // would otherwise read swapped): cache_data, and the router's tags, one per CLE (pjit_cle_tags in cache.c; `tags` are the lines').
@@ -188,7 +184,7 @@ typedef struct {
     // can name replaced code.
     uint32_t shadow[512];
     uint32_t ipc;         // the interpreter's guest PC (big-endian, raw: only BE code reads it; LE code byte-swaps): r4 is free in every body
-    uint32_t tags_goto;   // the byte-swapped tag pointer pjit_goto reads: tags_be, or an all-miss array while interrupt windows are on (one check less in the router)
+    uint32_t tags_goto;   // the byte-swapped tag pointer pjit_goto reads: tags_be, or an all-miss array while an interrupt is latched (one check less in the router)
     uint32_t tags_miss;   // the byte-swapped pointer to an all-miss tag array (tiered build: the IRQ latch points tags_goto at it so the next slot fast-path transfer enters the router, which polls)
 
     // ---- the direct-mapped DR cache (pjit/runtime_dr.s) ----
@@ -253,14 +249,18 @@ typedef struct {
     uint32_t a0, a1, a2, a3, a4, a5, a6, a7;
 } cpu_t;
 
+#define DR_SLOT_SHIFT   3                               /* host bytes per guest halfword = 1 << this: a slot is 2 ARM words (the slot cache below) */
+#define DR_SLOT_BYTES   (1 << DR_SLOT_SHIFT)
+#define DR_DT_SHIFT     4                               /* bytes per dispatch-table entry = 1 << this: 4 ARM words, the routine's head beside its slot form */
+#define DR_DT_BYTES     (1 << DR_DT_SHIFT)
+
 /// One arena so the dispatch table sits directly after cpu_t: r5 points at
 /// dt[0], and `cpu` (below) recovers &state from it.
 #define DR_CL_COUNT_ 4096         /* the most lines any geometry has (128-byte lines) */
-#define FUSE_WORDS   32768        /* the fused-loop area: 2048 blocks of 16 words */
 typedef struct {
     cpu_t    state;
-    uint32_t dt[4 * 65536];   // four ARM words per 68K opcode (one cache slot); see cache.c
-    uint8_t  ext[65536];      // pjit_ext_table, copied here so the runtime reaches it as r5 + ARENA_EXT
+    uint32_t dt[DR_DT_BYTES / 4 * 65536];     // DR_DT_BYTES / 4 ARM words per 68K opcode; see cache.c
+    uint8_t  ext[65536];      // the extension class per opcode (pjit/ext_table.c, written here by tools/gen/maketables.py): r5 + ARENA_EXT
                               // (a literal-pool load would be byte-swapped under E=BE)
     uint16_t ot[65536];       // offset table: see the OT_* / DRSR_* notes below
     // MOVEM.L with A7 as the base, specialised per register mask: [0] saves (MOVEM.L regs,-(A7)), [1] restores
@@ -283,30 +283,16 @@ typedef struct {
         uint8_t  flag[DR_CL_COUNT_];
         uint16_t list[DR_CL_COUNT_];
     } links;
-    // X_LAZY tables (tools/gen/gen.py, README "Lazy X"): the same offset / inline tables for the *exact* sequences (the ones that save X), which
-    // pjit_fill uses for a line that is near an instruction that reads X; in an exact build they are copies of ot[] / inl[]. xcons[op] = 1
-    // info for the scan of pjit_fill: bits 0-1 = the opcode reads X (1: always, 2: only trusted at an instruction start), bits 2.. = its extension
-    // words (see xcons_table in tools/gen/maketables.py). xexact[line]: 0 = not looked at yet, 1 = lazy, 2 = exact.
-    uint16_t ot_x[65536];
-    uint8_t  inl_x[65536];
-    uint8_t  xcons[65536];
-    // The loop compactor (pjit_fill, compact_try): per opcode bits 0-6 = the length of its body + 1 when the body can be copied into a block, bit 7 = it can be called from
-    // one (see compact_table in tools/gen/maketables.py); the exact twin for lines near an X reader. comp[]: scratch for the compactor.
-    uint8_t  cinl[65536];
-    uint8_t  cinl_x[65536];
-    // Per opcode: 0 = the DT entry is a leader (word 0) and a branch to the body; n (1-3) = the entry is n words of the opcode's own code, nop padding and a branch to a
-    // routine shared with the family (the fill copies the n words into the slot, then the routine: see Seq in tools/gen/gen.py).
+    // Per opcode: bit 0 / bit 1 = the leader is a load or store whose offset register is the prefix's r1 / r2, so the fill can fold a constant
+    // 16-bit displacement into it (fill_try_fold; fold_bits in tools/gen/maketables.py).
+    uint8_t  fold[65536];
+    // Per opcode: 0 = the DT entry is a leader (word 0) and a branch to the body; n (1-3; 1 with 2-word slots) = the entry is n words of the opcode's own code, a branch to a
+    // routine shared with the family (the fill copies the n words into the slot, then the routine: see Seq in tools/gen/gen.py); with 2-word slots, bit 7 = a (d8,PC,Xn)
+    // whose address leaves no room for own words: the slot calls the DT entry, which runs the whole sequence; bit 6 = it copies the entry's one word instead;
+    // bit 5 = the slot has no own words, only the body (JMP and JSR, whose bodies are one branch).
     uint8_t  form[65536];
-    uint8_t  xexact[DR_CL_COUNT_];
-    uint32_t comp[128];
-    // Compacted loops (compact_try, runtime_dr.s): a small loop of the slot cache copied here back to back, its first slot a branch to the copy, in blocks of
-    // 16 words (64 bytes, one cache line). fuse_next = words used; pjit_cache_flush empties it.
-    uint32_t fuse_next __attribute__((aligned(64)));      // (the area starts exactly 64 bytes after it: compact_try relies on that)
-    uint32_t fuse_pad[15];
-    uint32_t fuse[FUSE_WORDS] __attribute__((aligned(64)));
 } pjit_arena_t;
-_Static_assert(__builtin_offsetof(pjit_arena_t, fuse) == __builtin_offsetof(pjit_arena_t, fuse_next) + 64, "compact_try: the loop area must start 64 bytes after fuse_next");
-_Static_assert(__builtin_offsetof(pjit_arena_t, movem) - __builtin_offsetof(pjit_arena_t, dt) == 0x130000,
+_Static_assert(__builtin_offsetof(pjit_arena_t, movem) - __builtin_offsetof(pjit_arena_t, dt) == (DR_DT_BYTES << 16) + 0x30000,
                "ARENA_MOVEM must be an ARM immediate from r5: dt 1MB + ext 64KB + ot 128KB");
 
 /// Byte offset of a cpu_t field from r5, i.e. from the end of cpu_t. Always
@@ -323,8 +309,7 @@ _Static_assert(CPU_OFF(r0) % 8 == 0, "pjit_svc_entry() STRDs r0/r1 and r2/r3");
 extern pjit_arena_t pjit_arena;
 #define cpu_state (pjit_arena.state)
 
-// D0-D7 are deliberately NOT pinned to ARM registers; all eight live in
-// cpu_state, stored big-endian like every other 68K-visible value. JIT'd
+// D0-D7 live in cpu_state (only block code keeps D0 in r4: pjit/blk.s), stored big-endian like every other 68K-visible value. JIT'd
 // code runs with ambient E=BE, so ordinary C code (running E=LE) must go
 // through these accessors rather than touching cpu->dN directly.
 //
@@ -380,7 +365,7 @@ extern uint32_t pjit_run(uint16_t *pc);
 // Every DRSR entry starts on a (1 << DRSR_SHIFT)-byte boundary and is
 // followed by DRSR_PAD when it is shorter than a whole unit, so a translator
 // can tell a one-word body (DRSR_PAD in word 1) without knowing its length.
-#define DRSR_SHIFT      4               /* a DRSR unit is 16 bytes: a quarter of a Cortex-A8 cache line */
+#define DRSR_SHIFT      3                           /* a DRSR unit is a slot: 8 bytes */
 #define DRSR_UNIT       (1u << DRSR_SHIFT)
 #define DRSR_MAX_UNITS  (1u << 14)
 #define DRSR_PAD        0xE7F000F0u     /* UDF #0: never executed, only sits in padding */
@@ -399,25 +384,38 @@ extern int pjit_arm_reads_reg(uint32_t w, unsigned r);
 /// @brief How many 68K words (opcode plus extension words) `opcode` occupies.
 extern uint32_t pjit_ext_word_count(uint16_t opcode);
 
-// The direct-mapped DR cache. Guest address -> host address is arithmetic:
+// The direct-mapped DR cache. Guest address -> host address is arithmetic: every guest halfword has a slot of DR_SLOT_BYTES host bytes, so
 //
-//   tttt tttt tttt t lll llll llll l ooo oooo 0     (4MB cache, 13-bit tags)
-//   |-- tag --|     |---- line ----| |- word -|     one guest word = 16 host bytes (4 ARM words)
+//   tttt tttt tttt t lll llll llll l ooo oooo 0     (13-bit tags, 512 KB of guest code)
+//   |-- tag --|     |---- line ----| |- word -|     host = cache_data + ((guest & (2^19 - 1)) << DR_G2H_SHIFT)
 //
-// A cache line (CL) is 1 << DR_HL_SHIFT host bytes = 1 << (DR_CL_SHIFT - 1) guest words, made of
-// cache-line entries (CLE) of 128 bytes (8 slots = 8 guest words, two of the A8's 64-byte cache lines). Default 512 guest bytes (4KB
-// host, 32 entries): Dhrystone, ARM instructions per run: 128 B 4,924; 256 B 4,820; 512 B 4,614 (more same-line
-// branches). The upper bound is the slot mask having to be an ARM immediate (<= 255, so 512 B).
-#define DR_CACHE_BYTES  (4u * 1024u * 1024u)
+// A slot is 8 bytes (2 ARM words); the cache is 512 KB of guest code, 2 MB of host.
+// A cache line (CL) is 1 << DR_CL_SHIFT guest bytes, 1 << DR_HL_SHIFT host bytes, made of cache-line entries (CLE) of 8 slots: 16 guest bytes, 1 << DR_CLE_HSHIFT
+// host bytes (64: one of the A8's cache lines). Default 512 guest bytes, 32 entries: Dhrystone, ARM instructions
+// per run: 128 B 4,924; 256 B 4,820; 512 B 4,614 (more same-line branches). The upper bound is the slot mask having to be an ARM immediate (<= 255, so 512 B).
+#define DR_G2H_SHIFT    (DR_SLOT_SHIFT - 1)             /* host bytes per guest byte, as a shift */
+#define DR_SPAN_SHIFT   19                              /* the guest bytes the cache spans, as a shift */
+#define DR_CACHE_BYTES  (1u << (DR_SPAN_SHIFT + DR_G2H_SHIFT))
+#define DR_CLE_HSHIFT   (DR_SLOT_SHIFT + 3)             /* host bytes per CLE (8 slots), as a shift */
 #ifndef DR_CL_SHIFT
 #define DR_CL_SHIFT     9                               /* guest bytes per CL = 1 << this (9 = 512) */
 #endif
-#define DR_HL_SHIFT     (DR_CL_SHIFT + 3)               /* host bytes per CL = 1 << this: 8 per guest byte (a guest halfword is a 16-byte slot, 4 ARM words) */
+#define DR_HL_SHIFT     (DR_CL_SHIFT + DR_G2H_SHIFT)    /* host bytes per CL = 1 << this */
 #define DR_CL_COUNT     (DR_CACHE_BYTES >> DR_HL_SHIFT) /* 1024 at 512 */
-#define DR_LINE_BITS    (22 - DR_HL_SHIFT)              /* log2(DR_CL_COUNT) */
+#define DR_LINE_BITS    (DR_SPAN_SHIFT - DR_CL_SHIFT)   /* log2(DR_CL_COUNT) */
 _Static_assert(DR_CL_COUNT <= DR_CL_COUNT_, "pjit_arena_t.links is too small for this geometry");
-#define DR_SLOT_MASK    ((1 << (DR_CL_SHIFT - 1)) - 1)  /* slots (16 host bytes) per CL, minus one */
+#define DR_SLOT_MASK    ((1 << (DR_CL_SHIFT - 1)) - 1)  /* slots per CL, minus one */
 #define DR_TAG_SHIFT    (DR_CL_SHIFT + DR_LINE_BITS)    /* 19: the guest bytes the cache spans, as a shift */
+// The fill writes an instruction's code straight into its slots: the tables are made so that every layout fits its span (tools/gen/maketables.py). One that
+// ran past it would be `svc #PJIT_VEC_INTERP` in its first slot, which interprets it (runtime_dr.s fill_overflow).
+/// What the fill placed (runtime_dr.s; little-endian, the fill runs E=LE): the ESC report's SLOTS line.
+struct pjit_place {
+    uint32_t fit, interp;   // instructions placed; instructions longer than their span, interpreted (fill_overflow: never expected)
+    uint32_t op;            // the opcode of the last of those
+};
+extern struct pjit_place pjit_place;
+/// @brief The host address of guest address g's slot (whether or not its line holds g's code).
+#define PJIT_SLOT_OF(g) ((uint32_t *)((uint32_t)cpu_state.cache_data + (((uint32_t)(g) & ((1u << DR_SPAN_SHIFT) - 1)) << DR_G2H_SHIFT)))
 #define XLAT_FROM_DEFAULT 0x01000000u                   /* without a platform map, code below 16 MB is interpreted (pjit_translate_from) */
 
 /// @brief The translate map (cpu->xlat, a halfword per guest megabyte: 0 = its code is interpreted, else translated) as "everything from addr up": addr = 0

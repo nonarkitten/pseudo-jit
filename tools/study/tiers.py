@@ -7,7 +7,7 @@ The model has no cache misses and no cost for cache maintenance: claim_line's cl
 (tests/bbb/bbb_claimcost.c), not what the model says. Needs capstone (the .venv has it).
 
   make VARIANT=tiers build/tiers/qemu/smoke_tiers.elf                 (slot cache: the tiered default; the program is too short to be promoted)
-  make VARIANT=tblk BLK=1 build/tblk/qemu/smoke_tiers.elf             (blocks alone)
+  make VARIANT=tblk TIER_T=1 build/tblk/qemu/smoke_tiers.elf          (promoted to blocks at once)
   .venv/bin/python tools/study/tiers.py build/tiers/qemu/smoke_tiers.elf [--seq]     (--seq: the order in which the routines ran, warm runs)
 """
 

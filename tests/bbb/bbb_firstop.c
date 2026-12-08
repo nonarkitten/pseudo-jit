@@ -9,9 +9,7 @@
 #include "pjit.h"
 #include "cp15.h"
 #include "bbb.h"
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 #include "blk.h"
-#endif
 
 extern void emit_opcode_table(void);
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
@@ -59,17 +57,13 @@ static int run(uint8_t *at, int n)
 {
     for (int i = 0; i < n + 2; i++) stamp[i] = 0;
     regs();
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t t0 = pjit_blk.n_translated, r0 = pjit_blk.n_route, b0 = pjit_blk.tier_builds, rb0 = pjit_blk.tier_rebuilds;
-#endif
     uint32_t e0[4]; for (int e = 0; e < 4; e++) e0[e] = bbb_pmu_event(e);
     uint32_t v = pjit_run((uint16_t *)at);
     uint32_t ed[4]; for (int e = 0; e < 4; e++) ed[e] = bbb_pmu_event(e) - e0[e];
     printf("[PMU]    per unit: %u ARM instructions, %u L1I misses, %u L1D misses, %u mispredicted branches\n", ed[0] / (unsigned)n, ed[1] / (unsigned)n, ed[2] / (unsigned)n, ed[3] / (unsigned)n);
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     printf("[TIER]   blocks translated %u, block router entries %u, builds %u -> %u, rebuilds %u -> %u, pause %u\n", (unsigned)(pjit_blk.n_translated - t0), (unsigned)(pjit_blk.n_route - r0),
            (unsigned)b0, (unsigned)pjit_blk.tier_builds, (unsigned)rb0, (unsigned)pjit_blk.tier_rebuilds, (unsigned)pjit_blk.tier_pause);
-#endif
     if (v != TRAP15) printf("[FIRST] pjit_run returned %X\n", (unsigned)v);
     for (int i = 0; i + 1 < n; i++) gap[i] = sw(stamp[i + 1]) - sw(stamp[i]);
     return n - 1;
@@ -104,6 +98,8 @@ int main(void)
         { K_LINE, 400, 512, "1 instruction, each unit in a new line" },
         { K_CLE, 1024, 16, "1 instruction, each unit in a new CLE" },
         { K_STRAIGHT, 400, 262, "straight-line code, 127 instructions" },
+        { K_STRAIGHT, 64, 262, "the same, 64 units (the slots fit the L2)" },
+        { K_STRAIGHT, 8, 262, "the same, 8 units (the slots fit the L1I)" },
         { K_LOOP, 600, 64, "a loop: MOVEQ ; ADD.L ; DBRA, k iterations" },
     };
     for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {

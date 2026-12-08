@@ -68,7 +68,7 @@ static void timed(const prog_t *p, uint32_t n, uint32_t *cyc, uint32_t *mis, uin
 static void dump_slots(const prog_t *p)
 {
     for (int hw = 0; hw < p->len + 2; hw++) {
-        const uint32_t *q = (const uint32_t *)((uint32_t)cpu->cache_data + ((((uint32_t)code_mem + hw * 2) & 0x7FFFFu) << 3));
+        const uint32_t *q = (const uint32_t *)PJIT_SLOT_OF((uint32_t)code_mem + hw * 2);
         printf("[DUMP] hw%02d %08X %08X %08X %08X\n", hw, (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3]);
     }
 }
@@ -82,7 +82,6 @@ static void report(const char *mode)
         int32_t dn = N_B - N_A;
         int32_t c100 = (int32_t)(((int64_t)(int32_t)(cb - ca) * 100) / dn), i100 = (int32_t)(((int64_t)(int32_t)(ib - ia) * 100) / dn);
         int32_t m100 = (int32_t)(((int64_t)(int32_t)(mb - ma) * 100) / dn);
-        printf("[COMP] %u blocks made so far, last refusal site %u\n", (unsigned)pjit_arena.comp[127], (unsigned)pjit_arena.comp[118]);
         printf("[BR] %-7s %-46s %3d.%02d cycles %3d.%02d ARM instrs %d.%02d mispredicts per iteration\n", mode, progs[k].name, c100 / 100, c100 % 100,
                i100 / 100, i100 % 100, m100 / 100, (m100 < 0 ? -m100 : m100) % 100);
     }

@@ -9,7 +9,7 @@
 @ unrolled chain of adcs, so the cost is the shift count, not a branch
 @ per bit. r0 = value in and out, r1 = shift count, ARM C = 68K X.
 @
-@ NB these clobber r3 (adr r3, 0f), which is scratch for every caller (D0 is pinned in r4).
+@ NB these clobber r3 (adr r3, 0f), which is scratch for every caller.
 	.text 
 	.code 32
 	.syntax unified

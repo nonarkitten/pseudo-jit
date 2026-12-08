@@ -12,8 +12,7 @@ branches that jump over a replaced run are re-aimed; a branch
 into the middle of one, or a run that cuts a computed `add pc` jump, is not replaced.
 
 Which bodies may be rewritten is a size-versus-speed budget (budget_eligible): a rewritten body costs one or
-two more taken branches and is not inlined into a slot or
-copied by the loop compactor, so the bodies are taken in ascending order of how often their opcodes execute
+two more taken branches and is not inlined into a slot, so the bodies are taken in ascending order of how often their opcodes execute
 (tools/gen/weights.py: the mean of the normalised Dhrystone, Tiny
 BASIC and Kickstart-static profiles) until the weight of the opcodes affected reaches the budget eps. Sweep
 (DRSR bytes): eps 0 67,200; 0.001 65,280; 0.003 64,128 (the
@@ -26,7 +25,7 @@ Library.routines: id -> words; expand() undoes it.
 import collections, os
 
 # D0 lives in r4: no second link register, so only tail merges (`b T'`) remain
-PIN_D0 = os.environ.get("PJIT_PIN_D0", "1") == "1"
+D0_R4 = os.environ.get("PJIT_D0_R4", "0") == "1"
 from arm32 import add as arm_add, bx as arm_bx
 
 REF = "REF"
@@ -203,7 +202,7 @@ def analyse(bodies, chosen, min_save=4, log=None):
             for s in range(1 if name[0] == "R" else 0, len(b) - 3):
                 if tail_ok(jmps[name], s):
                     tails[tuple(b[s:])] += 1
-            if name[0] == "B" and not PIN_D0 and not any(mentions(w, 4) for w in b):
+            if name[0] == "B" and not D0_R4 and not any(mentions(w, 4) for w in b):
                 for s in range(0, len(b) - MIN_INNER + 1):
                     grams[tuple(b[s : s + MIN_INNER])].append((name, s))
         for t, c in tails.items():

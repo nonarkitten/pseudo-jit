@@ -28,12 +28,29 @@
 @ carry, so the bits
 @ are consumed D0 first, A7 last -- 68K's own MOVEM order for every mode
 @ except -(An).
+@
+@ Assembled twice: as it is for the slots and the interpreter, and by handle_movem_r4.s for block code,
+@ which keeps D0 in r4 (pjit/blk.s): there every name ends in _r4.
 	.include "asm_offsets.inc"
 	.equ D0_OFF, CPU_D0
+	.ifdef	MOVEM_R4
+	.set	D0_IN_R4, 1
+	.else
+	.set	D0_IN_R4, 0
+	.endif
+	.macro	FUNC name
+	.ifdef	MOVEM_R4
+	.global	\name\()_r4
+\name\()_r4:
+	.else
+	.global	\name
+\name:
+	.endif
+	.endm
 
-	@ D0 is pinned in r4 (PJIT_PIN_D0): its slot in cpu_t is not current while guest code runs, so the D0 transfers use r4 itself
+	@ D0 in r4 (block code): its slot in cpu_t is not current while a block runs, so the D0 transfers use r4 itself
 	.macro	DLD cc, i			@ r0 = D<i> (long)
-	.ifdef	PJIT_PIN_D0
+	.if	D0_IN_R4
 	.if	\i == 0
 	mov\cc	r0, r4
 	.exitm
@@ -42,7 +59,7 @@
 	ldr\cc	r0, [r5, #(D0_OFF + \i * 4)]
 	.endm
 	.macro	DST cc, i			@ D<i> = r0 (long)
-	.ifdef	PJIT_PIN_D0
+	.if	D0_IN_R4
 	.if	\i == 0
 	mov\cc	r4, r0
 	.exitm
@@ -51,7 +68,7 @@
 	str\cc	r0, [r5, #(D0_OFF + \i * 4)]
 	.endm
 	.macro	DLDH cc, i			@ r0 = the low half of D<i>, zero-extended
-	.ifdef	PJIT_PIN_D0
+	.if	D0_IN_R4
 	.if	\i == 0
 	uxth\cc	r0, r4
 	.exitm
@@ -61,8 +78,7 @@
 	.endm
 
     // void r2m_word(int _, uint16_t mask, uint16_t* addr)
-	.global r2m_word
-r2m_word:
+	FUNC	r2m_word
 	mrs 	r3, cpsr
 	rors	r1, r1, #1
 	DLDH cs, 0
@@ -108,8 +124,7 @@ r2m_word:
 	bx   	lr
 
     // void r2m_long(int _, uint16_t mask, uint32_t* addr)
-	.global r2m_long
-r2m_long:
+	FUNC	r2m_long
 	mrs 	r3, cpsr
 	rors	r1, r1, #1
 	DLD cs, 0
@@ -158,8 +173,7 @@ r2m_long:
     // Word transfers *to* registers are sign-extended to 32 bits by the
     // 68K, for address and data registers alike -- hence ldrsh and a full
     // 32-bit store back to cpu_state.
-	.global m2r_word
-m2r_word:
+	FUNC	m2r_word
 	mrs 	r3, cpsr
 	rors	r1, r1, #1
 	ldrshcs	r0, [r2], #2
@@ -205,8 +219,7 @@ m2r_word:
 	bx   	lr
 
     // void m2r_long(int _, uint16_t mask, uint32_t* addr)
-	.global m2r_long
-m2r_long:
+	FUNC	m2r_long
 	mrs 	r3, cpsr
 	rors	r1, r1, #1
 	ldrcs 	r0, [r2], #4
@@ -281,11 +294,9 @@ m2r_long:
 	bx	r2				@ the mask's own routine, which checks the stack's alignment itself and ends in `bx lr`
 	.endm
 
-	.global	movem_sp_save
-movem_sp_save:
+	FUNC	movem_sp_save
 	MOVEM_SP_DISPATCH 0
-	.global	movem_sp_save_generic
-movem_sp_save_generic:
+	FUNC	movem_sp_save_generic
 	mrs	r3, cpsr			@ RORS clobbers the CCR
 	mov	r2, r13				@ A7's initial value is what is stored if A7 is in the list
 	.irp	reg, r2, r12, r11, r10, r9, r8, r7, r6	@ A7 (its initial value, kept in r2), then A6 ... A0
@@ -300,11 +311,9 @@ movem_sp_save_generic:
 	msr	cpsr_f, r3
 	bx	lr
 
-	.global	movem_sp_restore
-movem_sp_restore:
+	FUNC	movem_sp_restore
 	MOVEM_SP_DISPATCH 1
-	.global	movem_sp_restore_generic
-movem_sp_restore_generic:
+	FUNC	movem_sp_restore_generic
 	mrs	r3, cpsr
 	.irp	i, 0, 1, 2, 3, 4, 5, 6, 7
 	rors	r1, r1, #1

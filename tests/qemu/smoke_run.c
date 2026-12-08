@@ -54,11 +54,7 @@ int main(void)
     check("cpu->pc just past the TRAP", (uint32_t)cpu->pc, (uint32_t)&program[n]);
     // ADD.L D1,D0: 6 + 0xFFFFFFFF = 5 with carry out: C set, X set, N/Z/V clear.
     check("CCR nibble (C only)", pjit_get_sr() & 0xF, 0x1);
-#if defined(PJIT_X_LAZY) && defined(PJIT_TEST_DR)
-    printf("[TEST] X flag set                         skipped: an X_LAZY build does not save X after ADD.L when nothing reads it\n");
-#else
     check("X flag set", (pjit_get_sr() >> 4) & 1, 1);
-#endif
     check("S bit preserved", (pjit_get_sr() >> 13) & 1, 1);
 
     printf(failures ? "FAIL\n" : "PASS\n");

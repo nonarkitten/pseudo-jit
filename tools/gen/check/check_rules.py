@@ -67,7 +67,7 @@ for op in range(65536):
             if w >> 28 != 0xF and (w >> 25) & 7 == 5 and (w >> 24) & 1:
                 flag(op, "bl")
             if not interp and not g.pin and touches_r4(ins):
-                flag(op, "the cached path touches r4")  # (with the pinned D0, r4 is D0)
+                flag(op, "the cached path touches r4")  # (in block code's sequences r4 is D0)
 for why, ops in sorted(bad.items()):
     print(f"{why}: {len(ops)} sequences, e.g. {', '.join('%04X' % o for o in sorted(set(ops))[:6])}")
 print(

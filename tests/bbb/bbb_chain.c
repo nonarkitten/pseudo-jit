@@ -1,5 +1,5 @@
 /// @file bbb_chain.c
-/// @brief First-run latency on the BeagleBone, slot cache and block runtime alike (`make bbb-bbb_chain`, or `make BLK=1 BUILD=... bbb-bbb_chain`). The guest is a chain of
+/// @brief First-run latency on the BeagleBone, slot cache and block runtime alike (`make bbb-bbb_chain`). The guest is a chain of
 ///        units; each starts with TRAP #14 (D0 = the cycle counter), stores it through A0, does some arithmetic and memory work and ends in BRA.W to the next unit. The
 ///        gaps between consecutive timestamps are the time of "one unit plus the entry into the next", measured by the guest itself, so every translation, line claim,
 ///        eviction, ring turnover and link shows up in the distribution. Per case and pass: the gaps' minimum, median, 90th / 99th / 99.9th percentile, maximum, and how
@@ -18,22 +18,18 @@
 #include "sampler.h"
 static int sampling_this;
 #endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 #include "blk.h"
-#endif
 
 extern void emit_opcode_table(void);
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 static uint8_t scratch[0x2000] __attribute__((aligned(0x1000)));
 static uint8_t code[(1 << 20) + (1 << 19) + 8192] __attribute__((aligned(1 << 19)));
 static uint32_t stamp[16384 + 8];
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 static uint8_t big_ring[4 << 20] __attribute__((aligned(4096)));
 static uint32_t big_tags[4096 * 8] __attribute__((aligned(64)));
 static uint32_t big_links[16 * 4096] __attribute__((aligned(64)));      /* 16 lists of 16 KB (segments of 256 KB) */
 static uint8_t big_epochs[16];
 static uint8_t big_stack[4096] __attribute__((aligned(16)));
-#endif
 
 static void put16(uint8_t *b, int hw, uint16_t v) { b[hw * 2] = v >> 8; b[hw * 2 + 1] = (uint8_t)v; }
 static const uint16_t body[] = { 0xD481, 0x2611, 0x5284, 0xCA82, 0xE58E, 0x2483, 0xD681, 0x5483, 0x2A11, 0xBA84, 0x4A83, 0x4E71 };
@@ -64,9 +60,7 @@ static void pass(const char *name, uint8_t *at, int n, int u)
 {
     for (int i = 0; i < n + 2; i++) stamp[i] = 0;
     regs();
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t b_tr = pjit_blk.n_translated, b_route = pjit_blk.n_route, b_one = pjit_blk.n_one, b_ex = pjit_blk.n_exits;
-#endif
 #ifdef SAMPLE
     if (sampling_this) sample_begin();
 #endif
@@ -79,12 +73,8 @@ static void pass(const char *name, uint8_t *at, int n, int u)
     uint32_t total = bbb_pmu_cycles() - t0;
     uint32_t evd[4]; for (int e = 0; e < 4; e++) evd[e] = bbb_pmu_event(e) - ev0[e];
     printf("[CHAIN]   per unit: %u ARM instructions, %u L1I misses, %u L1D misses, %u mispredicted branches, %u cycles\n", evd[0] / (unsigned)n, evd[1] / (unsigned)n, evd[2] / (unsigned)n, evd[3] / (unsigned)n, total / (unsigned)n);
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     printf("[CHAIN]   (blocks translated %u, router entries %u, interpret-one %u, links made %u)\n", (unsigned)(pjit_blk.n_translated - b_tr), (unsigned)(pjit_blk.n_route - b_route), (unsigned)(pjit_blk.n_one - b_one), (unsigned)(pjit_blk.n_exits - b_ex));
-#endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     { static const char *nm[] = { "reserve", "decode", "liveness", "emit", "schedule", "stubs", "commit", "cache maint", "router", "foldchk", "prefix", "mdrop", "body+fwd", "dispatch" }; printf("[PHASE] cycles per block translated:"); uint32_t nb = pjit_blk.n_translated - b_tr; for (int i = 0; i < 14; i++) { printf(" %s %u", nm[i], nb ? (unsigned)(pjit_blk.prof[i] / nb) : 0u); pjit_blk.prof[i] = 0; } printf(" (%u blocks)\n", (unsigned)nb); }
-#endif
     static uint32_t gap[16384 + 8], srt[16384 + 8];
     int m = 0;
     for (int i = 0; i + 1 < n; i++) { gap[m] = sw(stamp[i + 1]) - sw(stamp[i]); srt[m] = gap[m]; m++; }
@@ -111,16 +101,10 @@ int main(void)
         { 740, 66, "48 KB, 66-byte units" }, { 250, 262, "64 KB, 262-byte units" }, { 11400, 66, "750 KB (bigger than both)" }, { 2900, 262, "750 KB, 262-byte units" },
     };
     for (int cfg = 0; cfg < (
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
         2
-#else
-        1
-#endif
         ); cfg++) {
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
         if (cfg == 1) blk_init(big_ring, sizeof big_ring, 256 * 1024, big_tags, 4096, big_links, big_epochs, big_stack, sizeof big_stack, 8 * 1024, 256);
         printf("[CHAIN] ---- block cache: %s ----\n", cfg ? "4 MB ring, 16 segments of 256 KB" : "256 KB ring, 8 segments of 32 KB (the default)");
-#endif
         for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
             build(P, cases[c].n, cases[c].u);
             CP15DCacheCleanFlushBuff((uint32_t)P, (uint32_t)cases[c].n * cases[c].u); CP15ICacheFlush();

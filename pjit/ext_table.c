@@ -5,7 +5,8 @@
  * EXT_D8_XPC=5, EXT_BDISP=6 (source only: the displacement of Bcc / BRA.W, minus 2). The source nibble describes the <ea> that is read, or whose address is computed
  * (LEA, PEA, JSR, JMP), the destination nibble the <ea> that is written; MOVEM's register-list mask counts as a source immediate. A destination is never PC-relative.
  *
- * The table is maintained by hand. tests/qemu/smoke_ext_audit.c and tools/gen/check/block_test.py check it.
+ * The table is maintained by hand and is not compiled: tools/gen/maketables.py reads it and writes it into the arena (pjit_arena.ext).
+ * tests/qemu/smoke_ext_audit.c and tools/gen/check/block_test.py check it.
  */
 #include <stdint.h>
 

@@ -13,8 +13,8 @@ sys.path.insert(0, here)
 from uart import add_port_argument, default_port, open_port
 
 ALL = (
-    "dhrystone tinybasic bogomips micro branch opcost cadence wcet claimcost window bcache mispred tbsample tbcycles "
-    "blocks blocks_cf blocks_sched dhcycles irq chain lzt"
+    "dhrystone tinybasic bogomips micro branch opcost cadence wcet claimcost bcache mispred tbsample tbcycles "
+    "blocks blocks_cf blocks_sched dhcycles irq chain lzt callmix sram"
 ).split()
 
 ap = argparse.ArgumentParser()

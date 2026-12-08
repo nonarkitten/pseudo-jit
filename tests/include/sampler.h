@@ -66,13 +66,8 @@ static void sample_end(void)
 }
 static void sample_report(void)
 {
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t ring = pjit_blk.bc.ring, ring_end = ring + pjit_blk.bc.mask + 1;
-#else
-    uint32_t ring = 0, ring_end = 0;                                                // (the slot design: every sample is "text", whose symbol the host looks up)
-#endif
     printf("[SAMPLE] %u samples (one per %d events), ring %08X-%08X\n", sample_total, SAMPLE_N, ring, ring_end);
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     for (uint32_t i = 0; i <= pjit_blk.bc.set_mask * 4 + 3; i++) {                  // the live blocks: guest address -> code address
         uint32_t *t = (uint32_t *)pjit_blk.bc.tags + 2 * i;
         if (t[0] && (pjit_blk.bc.hw - t[1]) <= pjit_blk.bc.mask) printf("[T] %08X %08X\n", t[0], ring + (t[1] & pjit_blk.bc.mask));
@@ -83,7 +78,6 @@ static void sample_report(void)
         for (int w = 0; w < 8; w++) printf(" %08X", ((uint32_t *)(ring + o))[w]);
         printf("\n");
     }
-#endif
 #endif
     for (int i = 0; i < SAMPLE_SLOTS; i++) if (sample_tab[2 * i + 1]) printf("[S] %08X %u\n", sample_tab[2 * i], sample_tab[2 * i + 1]);     // everything, for offline aggregation
     for (int k = 0; k < 28; k++) {

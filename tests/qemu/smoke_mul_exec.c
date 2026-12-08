@@ -59,7 +59,7 @@ static void write_be16(uint16_t *addr, uint16_t value)
     b[1] = (uint8_t)(value & 0xFF);
 }
 
-// D2 (unlike D0/D1) isn't register-pinned -- it lives in cpu_state
+// D2 lives in cpu_state
 // memory the whole time (see tests/qemu/smoke_sub_exec.c's identical comment).
 void pjit_test_exit(uint32_t d0)
 {

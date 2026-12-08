@@ -47,7 +47,7 @@ class EAMixin:
 
     def dload(self, rd, n, width=4, signed=True):
         """Words that put data register n (its low `width` bytes, sign- or zero-extended) into rd: a load from
-        cpu_t, or, for the pinned D0, a register move / extend.
+        cpu_t, or, for D0 in r4, a register move / extend.
         """
         if self.pin and n == 0:
             if width == 4:
@@ -78,7 +78,7 @@ class EAMixin:
     def ea_load(self, sEA, dReg, iReg, rmw, inplace=False):
         """-> (words, register holding the value) or None for an invalid EA. `inplace`: the caller takes whatever
         register holds the value and neither relies on it being dReg nor
-        changes it unless it writes the result back to the same place (the pinned D0 is then returned as r4
+        changes it unless it writes the result back to the same place (D0 in r4 is then returned as r4
         itself).
         """
         width = 1 << (sEA >> 6)
@@ -216,7 +216,7 @@ class EAMixin:
         n = dEA & 7
         if mode == 0x00:
             if self.pin and n == 0:
-                return None  # the pinned D0 has no address: the callers fall back to their flat forms
+                return None  # D0 in r4 has no address: the callers fall back to their flat forms
             off = self.D0 + n * 4 + (4 - width)
             return [add(rd, 5, ("imm", off)) if off >= 0 else sub(rd, 5, ("imm", -off))]
         if mode == 0x10:

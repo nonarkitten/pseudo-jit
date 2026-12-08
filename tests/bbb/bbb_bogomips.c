@@ -1,5 +1,5 @@
 /// @file bbb_bogomips.c
-/// @brief The 68K delay loop (SUBQ.L #1,Dn / BNE.S) on a BeagleBone, interpretive and out of the DR cache, timed with the ARM cycle
+/// @brief The 68K delay loop (SUBQ.L #1,Dn / BNE.S) on a BeagleBone, interpreted and cached, on D5 and on D0, timed with the ARM cycle
 ///        counter: cycles per loop iteration (2 68K instructions) from the difference of two loop counts. Compare with the native
 ///        loop on the same core under Linux (tools/study/native_bogomips.c). `make bbb-bbb_bogomips`.
 #include <stdint.h>
@@ -34,11 +34,11 @@ static uint8_t stack_mem[256] __attribute__((aligned(16)));
 
 static void put16(int off, uint16_t v) { code_mem[off] = v >> 8; code_mem[off + 1] = v; }
 
-// MOVE.L #n,D5 ; loop: SUBQ.L #1,D5 ; BNE.S loop ; TRAP #15
-static void load(uint32_t n)
+// MOVE.L #n,Dr ; loop: SUBQ.L #1,Dr ; BNE.S loop ; TRAP #15
+static void load(uint32_t n, int r)
 {
-    put16(0, 0x2A3C); put16(2, n >> 16); put16(4, n & 0xFFFF);
-    put16(6, 0x5385); put16(8, 0x66FC); put16(10, 0x4E4F);
+    put16(0, 0x203C | r << 9); put16(2, n >> 16); put16(4, n & 0xFFFF);
+    put16(6, 0x5380 | r); put16(8, 0x66FC); put16(10, 0x4E4F);
     for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0); pjit_set_an(i, 0); }
     uint32_t sp = (uint32_t)stack_mem + sizeof(stack_mem) - 16;
     pjit_set_an(7, sp);
@@ -47,19 +47,19 @@ static void load(uint32_t n)
     pjit_cache_flush();
 }
 
-static uint32_t timed(uint32_t n)
+static uint32_t timed(uint32_t n, int r)
 {
-    load(n);
+    load(n, r);
     uint32_t t0 = bbb_pmu_cycles();
     pjit_run((uint16_t *)code_mem);
     uint32_t t1 = bbb_pmu_cycles();
-    if (pjit_get_dn(5) != 0) printf("[ERR] D5 = %u at exit\n", pjit_get_dn(5));
+    if (pjit_get_dn(r) != 0) printf("[ERR] D%d = %u at exit\n", r, pjit_get_dn(r));
     return t1 - t0;
 }
 
-static void report(const char *tag)
+static void report(const char *tag, int r)
 {
-    uint32_t a = timed(N_A), b = timed(N_B);
+    uint32_t a = timed(N_A, r), b = timed(N_B, r);
     uint32_t per_x100 = (uint32_t)(((uint64_t)(b - a) * 100) / (N_B - N_A));
     printf("[%s] %u -> %u cycles for %u -> %u iterations: %u.%02u cycles per iteration, %u.%02u per 68K instruction\n", tag, a, b,
            N_A, N_B, per_x100 / 100, per_x100 % 100, per_x100 / 200, (per_x100 / 2) % 100);
@@ -74,9 +74,10 @@ int main(void)
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
     pjit_translate_from(0xFFFFFFFFu);
-    report("interp");
+    report("interp D5", 5);
     pjit_translate_from(XLAT_FROM_DEFAULT);
-    report("cached");
+    report("cached D5", 5);
+    report("cached D0", 0);              // D0: in r4 in block code, D5 in cpu_t
     printf("PASS\n");
     return 0;
 }

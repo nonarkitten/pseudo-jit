@@ -8,8 +8,9 @@
      0x1F000000-0x1FFFFFFF   the top 16 MB of the DDR, everything PJIT keeps there (physical 0x9F000000-0x9FFFFFFF: the slot cache, the staging megabyte, the
                              write-detection tables, the request page and bootinfo, the PJIT image, MapROM), at a fixed distance: virtual = physical -
                              BUFFEE_DDR_SHIFT; an image whose bss lies lower in the DDR (bench_dram.ld) is mapped down to it
+     0x1CB00000              the store window: a writable view of the write-protected guest pages, through which a store that faults on one is performed
      0x1CA00000              the write-detection tables again (one megabyte: their own window, which the tracking code addresses)
-     0x1C900000              the custom chips ($DFxxxx), writable (the guest's own mapping is read-only while writes are traced)
+     0x1C900000             the custom chips ($DFxxxx), writable (the guest's own mapping is read-only while writes are traced)
      0x1C000000-0x1C8FFFFF   the SoC's peripherals, one megabyte each, in the order of BUFFEE_IO_SECTIONS
      0x1B000000-0x1BFFFFFF   the Amiga's 16 MB through the GPMC window, domain 0: how an emulated access reaches the bus */
 #define BUFFEE_VA_LOW       0x1B000000u    // the lowest virtual address the platform uses for itself
@@ -18,6 +19,7 @@
 #define BUFFEE_CHIP_ALIAS   0x1C900000u
 #define BUFFEE_TRK_VA       0x1CA00000u
 #define BUFFEE_TRK_MB       1u
+#define BUFFEE_SMC_WIN_VA   0x1CB00000u
 #define BUFFEE_TRK_PHYS     0x9F500000u    // the write-detection tables: up to the request page (0x9F5F0000)
 #define BUFFEE_TRK_MAX      0x000F0000u
 #define BUFFEE_DDR_SHIFT    0x80000000
@@ -54,6 +56,7 @@ void buffee_clock_changed(void);           // called after the ARM's clock chang
 extern int buffee_verbose;                 // the start-up details are printed: a debug build, a payload started without bootinfo, or the bootloader's boot report on (BOOT_VERBOSE)
 #define buffee_info(...) do { if (buffee_verbose) printf(__VA_ARGS__); } while (0)
 void buffee_smc_report(void);             // write-detection statistics (platform/buffee/buffee.c)
+extern uint32_t buffee_smc_opened;        // pages opened: left writable, their code interpreted (platform/buffee/buffee.c, smc_store)
 uint32_t buffee_maprom(uint32_t size);     // copy the Kickstart through the window and map it; returns the sum of its words
 void buffee_sampler_start(uint32_t cycles);   // print the guest PC every `cycles` host cycles (an interrupt on the ARM performance monitor)
 void buffee_trace_custom(void);              // log every write to $DFF000-$DFF1FF in buffee_wlog (each write faults and is emulated: slow)

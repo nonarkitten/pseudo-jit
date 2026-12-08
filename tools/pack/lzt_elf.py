@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Packs the tables of a linked image into an LZTB bundle (tools/pack/lzt.py, decoder pjit/lzt.s + pjit/lzt.h):
 each table symbol's bytes, at its link address, with the best of plain / 4 / 8 / 16 byte planes.
-  tools/pack/lzt_elf.py <elf> <out.lzt> [--interp] [--rel] [--header out.h]
-      --interp: leave out the block translator's tables; --rel: offsets from the lowest table instead of
+  tools/pack/lzt_elf.py <elf> <out.lzt> [--rel] [--header out.h]
+      --rel: offsets from the lowest table instead of
       absolute addresses;
       --image: the whole linked image (every LOAD segment cut at the table symbols, at its load address; writes <out>.entry too);
       --no-code: leave out .text; --header: also a C header with the bundle and a checksum per part
@@ -14,9 +14,8 @@ import sys, os, struct, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lzt
 
-INTERP = ["pjit_ext_table", "pjit_arena", "pjit_drsr", "pjit_crsr"]
+TABLES = ["pjit_arena", "pjit_drsr", "pjit_bt", "pjit_bn", "pjit_bfr", "pjit_bbody", "pjit_binfo", "pjit_bv"]
 CHUNK = 1 << 20  # --image: the largest part (and so the scratch buffer the loader needs: CHUNK + 16)
-BLOCKS = ["pjit_bt", "pjit_bn", "pjit_bfr", "pjit_bbody", "pjit_binfo", "pjit_bv"]
 
 
 def main():
@@ -53,7 +52,7 @@ def main():
     if (
         "--image" in sys.argv
     ):  # the whole linked image: every LOAD segment, cut at the table symbols so each gets its own stride
-        cuts = sorted({addr[n] for n in INTERP + BLOCKS if n in addr})
+        cuts = sorted({addr[n] for n in TABLES if n in addr})
         parts = []
         for va, off, fsz, pa in segs:
             pts = [va] + [c for c in cuts if va < c < va + fsz] + [va + fsz]
@@ -85,7 +84,7 @@ def main():
         parts.append((v, read(v, size)))
         print("%-16s %08X %9d" % (name, v, size))
     for name in sorted(
-        INTERP + ([] if "--interp" in sys.argv else BLOCKS), key=lambda n: addr[n]
+        TABLES, key=lambda n: addr[n]
     ):  # ascending: a part's zero padding only spills into parts loaded after it
         v = addr[name]
         end = max(va + fsz for va, off, fsz, pa in segs if va <= v < va + fsz)

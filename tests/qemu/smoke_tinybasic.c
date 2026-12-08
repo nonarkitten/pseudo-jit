@@ -180,6 +180,7 @@ int main(void)
     sample_report();
 #endif
 #endif
+    printf("[SLOTS] %u instructions placed, %u longer than their span (interpreted, the last %04X)\n", (unsigned)pjit_place.fit, (unsigned)pjit_place.interp, (unsigned)pjit_place.op);
     printf(failures ? "FAIL\n" : "PASS\n");
     qemu_exit();
     return failures != 0;

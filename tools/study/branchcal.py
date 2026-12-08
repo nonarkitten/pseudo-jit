@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The structural calibration: the twelve control-flow loops of tests/bbb/bbb_branch.c, run through the block
 runtime model (tools/study/blockrun.py) and compared with the
-board's cycles / ARM instructions per iteration (`make BLK=1 ... bbb-bbb_branch`,
+board's cycles / ARM instructions per iteration (`make TIER_T=1 ... bbb-bbb_branch`,
 tools/study/branch_board.txt). A tiny control-flow emulator (just the opcodes these loops
 use) produces each trace.
   .venv/bin/python tools/study/branchcal.py [--set=NAME=value ...]"""

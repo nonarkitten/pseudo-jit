@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Per-program cold and warm cycles of the 68000 corpus (tests/qemu/smoke_corpus.c on the board: tests/bbb/bbb_corpus.c) on the BeagleBone over several code layouts.
 # One image per pad is built at once (build/$VARIANT/p<pad>); only the runs on the board are one after the other.
-#   MAKEX="PIN_D0=1" VARIANT=cpin tools/bbb/corpus_scan.sh <label> <pad words...>
+#   MAKEX="TIER_T=16" VARIANT=ct16 tools/bbb/corpus_scan.sh <label> <pad words...>
 # prints "<label> pad N: <name> <cold> <warm>" lines.   Needs tests/data/corpus_data.h (tools/data/corpus.py).
 setopt null_glob
 cd "$(dirname "$0")/../.."

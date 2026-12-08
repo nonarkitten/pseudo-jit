@@ -1,7 +1,6 @@
-/// @file smoke_xlazy.c
-/// @brief X across an instruction that clears C: ADD.L sets X and C, MOVE.L clears C and leaves X, ADDX.L must still add the carry-in.
-///        The ADDX is in the same line (or the next) as the ADD: exact in every build (in an X_LAZY build the line is translated from the
-///        exact twin sequences). A second copy has the ADD three lines before the ADDX: exact in an exact build, stale (documented) in a lazy one.
+/// @file smoke_x_lines.c
+/// @brief X across an instruction that clears C: ADD.L sets X and C, MOVE.L clears C and leaves X, ADDX.L must still add the carry-in, with the ADD
+///        and the ADDX in one cache line, in adjacent lines, and three lines apart.
 #include <stdint.h>
 #include "pjit.h"
 
@@ -35,7 +34,7 @@ static uint32_t run(int base)
 
 int main(void)
 {
-    printf("=== PJIT smoke test: X across a C-clobbering instruction, lazy and exact lines ===\n");
+    printf("=== PJIT smoke test: X across a C-clobbering instruction, in one line and across lines ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
@@ -65,9 +64,7 @@ int main(void)
     put(1536, 0x2602);  // MOVE.L D2,D3
     put(1538, 0xDB84);  // ADDX.L D4,D5
     put(1540, 0x4E4F);  // TRAP #15
-    uint32_t far = run(0);
-    for (int l = 0; l < 4; l++) printf("[INFO] line %d (guest %08X): xexact = %d\n", l, (unsigned)(program + 512 * l), pjit_arena.xexact[(((uint32_t)program >> 9) + l) & 1023]);
-    printf("[INFO] ADD three lines before the ADDX: D5 = %u (%s)\n", far, far == 1 ? "exact" : "stale X: a lazy build, documented");
+    check("ADD three lines before the ADDX: D5", run(0), 1);
 
     printf(failures ? "FAIL\n" : "PASS\n");
     qemu_exit();

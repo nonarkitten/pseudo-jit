@@ -3,7 +3,7 @@
 ///        cycles and raises INTC line 3, which stands in for a level-7 (edge) device. The 68K guest spins in loops that never leave chained blocks (and one through calls);
 ///        its level-7 handler (autovector 31) reads the cycle counter with TRAP #14, subtracts the time the host latch saw the interrupt, and counts. Reported: interrupts
 ///        raised, delivered (levels that coalesce while one is pending count once), the latency from latch to handler (cycles: mean and worst), and what the interrupts cost the loop.
-///        `make bbb-bbb_irq` (BLK=1).
+///        `make bbb-bbb_irq`.
 #include <stdint.h>
 #include "pjit.h"
 #include "bbb.h"

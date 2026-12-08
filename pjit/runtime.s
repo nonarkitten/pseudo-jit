@@ -4,7 +4,7 @@
 @ Interpreter register map:
 @     r0-r2   scratch / read data / EA values (r1 = source EA, r2 = dest EA)
 @     r3      the opcode, until it has dispatched; scratch after that
-@     r4      D0, pinned as in every tier (cpu->d0 is the master copy only while the guest is parked); without PIN_D0 the guest PC while the prefetch handler runs
+@     r4      the guest PC while the prefetch handler runs, scratch after it (D0 lives in cpu_t; only block code keeps it in r4, pjit/blk.s)
 @     r5      the dispatch table (cpu_t is the sizeof(cpu_t) bytes just below it)
 @     r6-r12  A0-A6        sp  A7        lr  prefetch handler (the interrupt hook)
 @ The guest PC lives in cpu->ipc; bodies that change it end in pjit_i_chk_pc. Flags are live in CPSR (N Z C V) exactly as in translated code, and X is in the GE flags.
@@ -34,6 +34,7 @@
 	.equ	VEC_STOP,   0x100       @ PJIT_VEC_STOP in pjit.h
 	.equ	VEC_RESET,  0x108       @ PJIT_VEC_RESET in pjit.h
 	.equ	VEC_HALT,   0x10C       @ PJIT_VEC_HALT in pjit.h
+	.equ	VEC_INTERP, 0x120       @ PJIT_VEC_INTERP in pjit.h
 
 @ \rd = a host address inside the DR cache -> the guest address it translates. E=LE.
 @ (Also defined in runtime_dr.s, where the cores use it.)
@@ -44,7 +45,7 @@
 	lsr	\t2, \rd, #DR_HL_SHIFT_
 	add	\t1, \t1, \t2, lsl #1
 	ldrh	\t1, [\t1]
-	lsr	\rd, \rd, #3
+	lsr	\rd, \rd, #DR_G2H_
 	orr	\rd, \rd, \t1, lsl #DR_TAG_SHIFT
 	.endm
 
@@ -85,26 +86,6 @@
 	orreq	\rt, \rt, #0x10                @ ... so X is bit 4 of the result
 	.endm
 
-@ ---- D0 is pinned in r4 (PJIT_PIN_D0) ----------------------------------------------------
-@ Guest code in every tier keeps D0 in r4 (like A0-A7 in r6-r13); cpu->d0 (a big-endian word) is the master copy only while the guest is PARKED: in the exception and
-@ interrupt paths below and in the routers' slow paths, which use r4 as scratch. PARK_* stores r4 there, UNPARK_* loads it back just before guest code runs again.
-	.ifdef	PJIT_PIN_D0
-	.ifndef	PJIT_LATCH
-	.error	"PJIT_PIN_D0 needs the latch interrupt model (TIER=1 or BLK=1)"
-	.endif
-	.macro	PARK_LE t			@ E=LE
-	rev	\t, r4
-	str	\t, [r5, #CPU_D0]
-	.endm
-	.macro	UNPARK_BE			@ E=BE
-	ldr	r4, [r5, #CPU_D0]
-	.endm
-	.macro	UNPARK_LE t			@ E=LE
-	ldr	\t, [r5, #CPU_D0]
-	rev	r4, \t
-	.endm
-	.endif
-
 @ ---- pjit_run ----------------------------------------------------------------
 @ uint32_t pjit_run(uint16_t *pc)       C -> guest
 @ Loads the guest from cpu_state, then runs the prefetch loop until the guest
@@ -127,9 +108,6 @@ pjit_run:
 	SR_TO_FLAGS r0, r1              @ the SR's CCR -> live flags
 
 	mov	r0, r4                  @ the router picks the world: interpretive, or the DR cache
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE                       @ (the guest's D0 into r4)
-	.endif
 	b	pjit_goto
 
 @ ---- extension-word handlers -------------------------------------------------
@@ -147,7 +125,7 @@ pjit_run:
 @   - r3 holds the opcode (the dispatch needs it); r4 is the guest PC.
 @   - scratch is r0 plus whichever of r1/r2 the handler has not produced yet.
 @
-@ Modes (pjit_ext_table's nibbles, ext_t in pjit.c):
+@ Modes (the nibbles of the arena's ext table, ext_t in pjit.c):
 @   1 I16       r = sign-extended word            (abs.W, #imm, (d16,An), ...)
 @   2 I32       r = long                          (abs.L, #imm32): two ldrh, since
 @                                                  a guest long need only be 2-aligned
@@ -156,68 +134,6 @@ pjit_run:
 @   5 d8,PC,Xn  r = absolute address of the extension word + d8 + Xn
 @   6 BDISP     r = d16 - 2                       (Bcc/BRA.W, source only)
 
-.ifdef PJIT_PIN_D0
-@ With D0 in r4 the guest PC cannot be kept in a register across the handlers: each macro loads it from cpu->ipc into r0, reads its words through it, and stores it back
-@ (r0 is scratch to every macro; \t is the other scratch, as before). The outputs are the same.
-	.macro	X_I16 o
-	ldr	r0, [r5, #CPU_IPC]
-	ldrsh	\o, [r0], #2
-	str	r0, [r5, #CPU_IPC]
-	.endm
-	.macro	X_BDISP o
-	ldr	r0, [r5, #CPU_IPC]
-	ldrsh	\o, [r0], #2
-	str	r0, [r5, #CPU_IPC]
-	sub	\o, \o, #2
-	.endm
-	.macro	X_I32 o
-	ldr	r0, [r5, #CPU_IPC]
-	ldrh	\o, [r0]
-	lsl	\o, \o, #16
-	add	r0, r0, #4
-	str	r0, [r5, #CPU_IPC]
-	ldrh	r0, [r0, #-2]
-	orr	\o, \o, r0
-	.endm
-	.macro	X_D16PC o
-	ldr	r0, [r5, #CPU_IPC]
-	ldrsh	\o, [r0], #2
-	str	r0, [r5, #CPU_IPC]
-	add	\o, \o, r0
-	sub	\o, \o, #2              @ the PC is already past the word; PC-relative is from the word
-	.endm
-	.macro	X_SHADOW_A
-	str	r4,  [r5, #(CPU_D0)]              @ D0 is pinned: its slot is shadowed too, so an index register can be fetched by number
-	str	r6,  [r5, #(CPU_A0 + 0)]
-	str	r7,  [r5, #(CPU_A0 + 4)]
-	str	r8,  [r5, #(CPU_A0 + 8)]
-	str	r9,  [r5, #(CPU_A0 + 12)]
-	str	r10, [r5, #(CPU_A0 + 16)]
-	str	r11, [r5, #(CPU_A0 + 20)]
-	str	r12, [r5, #(CPU_A0 + 24)]
-	str	sp,  [r5, #(CPU_A0 + 28)]
-	.endm
-	.macro	X_INDEX o, t, pc
-	ldr	r0, [r5, #CPU_IPC]
-	ldrh	\t, [r0], #2            @ the extension word
-	str	r0, [r5, #CPU_IPC]
-	sxtb	\o, \t                  @ d8
-	.if \pc
-	add	\o, \o, r0
-	sub	\o, \o, #2              @ ... plus the extension word's address
-	.endif
-	X_SHADOW_A
-	lsr	r0, \t, #12             @ register number 0-15
-	add	r0, r5, r0, lsl #2
-	ldr	r0, [r0, #CPU_D0]       @ its value
-	and	\t, \t, #0x800
-	eor	\t, \t, #0x800
-	lsr	\t, \t, #7              @ 16 for .W, 0 for .L ...
-	lsl	r0, r0, \t
-	asr	r0, r0, \t              @ ... so this sign-extends the low word for .W and is a no-op for .L
-	add	\o, \o, r0
-	.endm
-	.else
 @ \o = the 16-bit extension word, sign-extended.
 	.macro	X_I16 o
 	ldrsh	\o, [r4], #2
@@ -281,7 +197,6 @@ pjit_run:
 	add	\o, \o, \t
 	.endm
 
-	.endif
 
 @ \m = a mode number above; result in \o; scratch r0 and \t.
 	.macro	X_EA m, o, t
@@ -318,10 +233,8 @@ pjit_x_\s\()_\d:
 	X_EA	\d, r2, r1              @ r1 is free if there was no source word
 	.endif
 	.endif
-	.ifndef	PJIT_PIN_D0
 	str	r4, [r5, #CPU_IPC]      @ the PC past the extension words
-	.endif
-	add	pc, r5, r3, lsl #4      @ -> the DT; no return (cpu->ipc is the PC past the extension words)
+	add	pc, r5, r3, lsl #DR_DT_SHIFT_ @ -> the DT; no return (cpu->ipc is the PC past the extension words)
 	.endm
 
 	.irp	sm, 0, 1, 2, 3, 4, 5, 6
@@ -333,7 +246,7 @@ pjit_x_\s\()_\d:
 	.endr
 
 @ ---- the prefetch handler ----------------------------------------------------
-@ Fetch the opcode, then let the opcode's extension class (pjit_ext_table:
+@ Fetch the opcode, then let the opcode's extension class (the arena's ext table:
 @ (source mode << 4) | destination mode, 0 = none) pick a handler that leaves
 @ r1/r2 as the DR cache's prefix would and tail-jumps into the dispatch table.
 @ No handler returns and none touches LR, so LR stays = pjit_prefetch for the
@@ -350,9 +263,6 @@ pjit_x_\s\()_\d:
 	.weak	pjit_trace_pos
 	.global	pjit_prefetch_trace
 pjit_prefetch_trace:
-	.ifdef	PJIT_PIN_D0
-	str	r4, [r5, #CPU_D0]               @ (test-only hook: D0 is lent to the slot while it uses r4 as before, and put back)
-	.endif
 	ldr	r4, [r5, #CPU_IPC]
 	ldrh	r3, [r4]
 	movw	r0, #:lower16:pjit_trace_pos
@@ -366,9 +276,6 @@ pjit_prefetch_trace:
 	add	r1, r1, #4
 	bic	r1, r1, #0x80000                @ wraps at 512KB
 	str	r1, [r0]
-	.ifdef	PJIT_PIN_D0
-	ldr	r4, [r5, #CPU_D0]
-	.endif
 	b	pjit_prefetch
 
 	@ A longer trace that stops when it is full instead of wrapping: pjit_trace2 (8 bytes an instruction: PC, opcode), pjit_trace2_pos (bytes so far), pjit_trace2_max.
@@ -377,9 +284,6 @@ pjit_prefetch_trace:
 	.weak	pjit_trace2_max
 	.global	pjit_prefetch_trace2
 pjit_prefetch_trace2:                   @ (the guest's flags are live here: nothing below sets any)
-	.ifdef	PJIT_PIN_D0
-	str	r4, [r5, #CPU_D0]
-	.endif
 	ldr	r4, [r5, #CPU_IPC]
 	ldrh	r3, [r4]
 	movw	r0, #:lower16:pjit_trace2_pos
@@ -392,11 +296,7 @@ pjit_prefetch_trace2:                   @ (the guest's flags are live here: noth
 	lsr	r2, r2, #31                     @ 1 while there is room
 	add	pc, pc, r2, lsl #2              @ pc reads as .+8: the entry below the nop
 	nop
-	.ifdef	PJIT_PIN_D0
-	b	1f                              @ full (one word: the computed jump's entry)
-	.else
 	b	pjit_prefetch                   @ full
-	.endif
 	movw	r2, #:lower16:pjit_trace2
 	movt	r2, #:upper16:pjit_trace2
 	str	r4, [r2, r1]
@@ -404,17 +304,11 @@ pjit_prefetch_trace2:                   @ (the guest's flags are live here: noth
 	str	r3, [r2, r1]
 	add	r1, r1, #4
 	str	r1, [r0]
-	.ifdef	PJIT_PIN_D0
-1:	ldr	r4, [r5, #CPU_D0]
-	.endif
 	b	pjit_prefetch
 
 	.weak	pjit_hist
 	.global	pjit_prefetch_count
 pjit_prefetch_count:
-	.ifdef	PJIT_PIN_D0
-	str	r4, [r5, #CPU_D0]
-	.endif
 	ldr	r4, [r5, #CPU_IPC]
 	ldrh	r3, [r4]
 	movw	r0, #:lower16:pjit_hist
@@ -423,11 +317,7 @@ pjit_prefetch_count:
 	ldr	r1, [r0]
 	add	r1, r1, #1
 	str	r1, [r0]
-	.ifdef	PJIT_PIN_D0
-	ldr	r4, [r5, #CPU_D0]
-	.endif
 	b	pjit_prefetch
-	.ifdef	PJIT_LATCH
 	.ifdef	PJIT_PACE
 	.global	pjit_prefetch_pace
 	.weak	pjit_pace_tab
@@ -437,10 +327,7 @@ pjit_prefetch_count:
 	.weak	pjit_pace_wraps
 	.weak	pjit_pace_mb
 pjit_prefetch_pace:                     @ the pace governor's hook (cpu->prefetch_hook, chosen at start-up by the platform), in place of the poll hook, whose test it ends with
-	.ifndef	PJIT_PIN_D0
-	.error	"the pace governor keeps D0 in r4 (PIN_D0=1)"
-	.endif
-	str	r4, [r5, #CPU_D0]               @ the 68000 PACE GOVERNOR: every interpreted instruction takes at least its MC68000 time, never less. D0 is parked (r4 is scratch here). The opcode is read
+                                        @ the 68000 PACE GOVERNOR: every interpreted instruction takes at least its MC68000 time, never less. The opcode is read
 	ldr	r4, [r5, #CPU_IPC]              @ once, here, and handed to the dispatch in r3 (pjit_prefetch_op): from chip RAM a second read would be a second bus cycle. The virtual clock
 	ldrh	r3, [r4]                        @ pjit_pace_dl[0] is when the previous instruction may end; the instruction waits for it, then adds its own estimate (pjit_pace_tab, one byte per opcode
 	movw	r1, #:lower16:pjit_pace_dl      @ word, times pjit_pace_k = ARM cycles per 68000 cycle). An instruction that took longer (a bus access is 6 clocks, a 68000's 4) moves the clock to
@@ -499,7 +386,7 @@ pjit_prefetch_pace:                     @ the pace governor's hook (cpu->prefetc
 	add	r2, r2, #2                      @ r2 = the address after the opcode, r3 = the opcode: what pjit_prefetch_op takes
 	ldr	r4, [r1, #4]
 	msr	cpsr_fs, r4
-	ldr	r4, [r5, #CPU_D0]
+	mov	r4, r2                          @ (the dispatch takes the address after the opcode in r4)
 	.ifdef	PJIT_ITRACE
 	b	pjit_prefetch_poll              @ (the trace ring reads the opcode again)
 	.else
@@ -508,11 +395,7 @@ pjit_prefetch_pace:                     @ the pace governor's hook (cpu->prefetc
 	nop
 	b	pjit_prefetch_op
 	ldr	r0, [r5, #CPU_IPC]
-	.ifdef	PJIT_TIER
 	b	pjit_goto_slow
-	.else
-	b	pjit_blk_slow
-	.endif
 	.endif
 7:	add	r0, r0, r4                      @ resync; logged when over ~134 ms
 	cmp	r4, #0x8000000
@@ -545,7 +428,7 @@ pjit_prefetch_poll:                     @ the latch model's prefetch hook (cpu->
 	.weak	pjit_trace
 	.weak	pjit_trace_pos
 	.weak	pjit_trace_frz
-	str	r4, [r5, #CPU_D0]               @ debug (PJIT_ITRACE): the (PC, opcode) ring of pjit_prefetch_trace, kept by the poll hook so interrupts still work; it stops advancing once
+                                        @ debug (PJIT_ITRACE): the (PC, opcode) ring of pjit_prefetch_trace, kept by the poll hook so interrupts still work; it stops advancing once
 	ldr	r4, [r5, #CPU_IPC]              @ pjit_trace_frz is 8 (the exception delivery sets it for an illegal instruction outside the ROM), so the trail into the crash survives
 	ldrh	r3, [r4]
 	movw	r0, #:lower16:pjit_trace_pos
@@ -563,42 +446,23 @@ pjit_prefetch_poll:                     @ the latch model's prefetch hook (cpu->
 	sub	r1, r1, r3
 	bic	r1, r1, #0x80000
 	str	r1, [r0]
-	ldr	r4, [r5, #CPU_D0]
 	.endif
 	ldrb	r0, [r5, #CPU_IRQ_FLAG]
 	add	pc, pc, r0, lsl #2              @ pc reads as .+8: the entry below the nop
 	nop
 	b	pjit_prefetch
 	ldr	r0, [r5, #CPU_IPC]
-	.ifdef	PJIT_TIER
 	b	pjit_goto_slow
-	.else
-	b	pjit_blk_slow
-	.endif
-	.endif
-	.global	pjit_prefetch_irq
-pjit_prefetch_irq:
-	cpsie	i                       @ the interrupt window: the guest is between instructions
-	nop                             @ (an IRQ taken here is delivered by pjit_irq_deliver)
-	cpsid	i
 pjit_prefetch:
-	.ifdef	PJIT_PIN_D0
-	ldr	r2, [r5, #CPU_IPC]              @ (r4 is D0: the PC lives in cpu->ipc between the handlers)
-	ldrh	r3, [r2], #2            @ the opcode; r2 now = the first extension word
-pjit_prefetch_op:                       @ the pace governor's way in: it has read the opcode (r3; r2 = the address after it)
-	add	r0, r5, #ARENA_EXT
-	ldrb	r0, [r0, r3]
-	str	r2, [r5, #CPU_IPC]
-	.else
 	ldr	r4, [r5, #CPU_IPC]
 	ldrh	r3, [r4], #2            @ the opcode; r4 now = the first extension word
+pjit_prefetch_op:                       @ the pace governor's way in: it has read the opcode (r3; r4 = the address after it)
 	add	r0, r5, #ARENA_EXT      @ the table sits just after the DT (a literal load would swap)
 	ldrb	r0, [r0, r3]            @ extension class
 	str	r4, [r5, #CPU_IPC]      @ (class 0: this is the PC the body sees; the handlers store it again past their words)
-	.endif
 	add	pc, pc, r0, lsl #2      @ pc reads as .+8: the entry below the nop
 	nop
-	add	pc, r5, r3, lsl #4      @ class 0: no extension words -> the DT, four words per opcode
+	add	pc, r5, r3, lsl #DR_DT_SHIFT_ @ class 0: no extension words -> the DT, one entry per opcode
 	@ the rest of the table, indexed (source mode << 4) | destination mode;
 	@ entry 0 is the line above. Modes above 6 / 5 never occur.
 	.irp	sm, 0, 1, 2, 3, 4, 5, 6
@@ -625,34 +489,22 @@ pjit_x_unimplemented:
 	.global	pjit_i_chk_pc
 	.type	pjit_i_chk_pc, %function
 pjit_i_chk_pc:
-	.ifdef	PJIT_PIN_D0
-	str	r0, [r5, #CPU_IPC]      @ the new PC (r0; r4 is D0)
-	and	r1, r0, #1
-	add	pc, pc, r1, lsl #2      @ pc reads as .+8: the entry below the nop
-	nop
-	b	pjit_i_chk_xlat         @ even
-	mov	r2, #1                  @ odd: r0 = the fault address,
-	str	r2, [r5, #(CPU_SPILL + 28)]     @ (tell the exception entry cpu->ipc already holds the PC)
-	mov	r1, #0x18               @ r1 = program space, read (see pjit_i_deliver)
-	svc	#VEC_ADDRESSERR
-	.else
 	str	r4, [r5, #CPU_IPC]      @ the new PC
 	and	r0, r4, #1
 	add	pc, pc, r0, lsl #2      @ pc reads as .+8: the entry below the nop
 	nop
-	bx	lr                      @ even
+	b	pjit_i_chk_xlat         @ even
 	mov	r0, r4                  @ odd: r0 = the fault address,
 	mov	r2, #1
 	str	r2, [r5, #(CPU_SPILL + 28)]     @ (tell the exception entry r4 already holds the PC)
 	mov	r1, #0x18               @ r1 = program space, read (see pjit_i_deliver)
 	svc	#VEC_ADDRESSERR
-	.endif
 
-	.ifdef	PJIT_PIN_D0
-@ An even new PC (r0) in a megabyte the translate map (cpu->xlat) marks goes to the router, which runs it from a block or the slot cache; anything else is interpreted
+@ An even new PC (r4) in a megabyte the translate map (cpu->xlat) marks goes to the router, which runs it from a block or the slot cache; anything else is interpreted
 @ on. Without it, code the interpreter entered (exec's jump table in chip RAM, a JMP from there into the ROM) would run interpreted, and paced, until the next
 @ interrupt took it through the router. Flag-free; E=BE.
 pjit_i_chk_xlat:
+	mov	r0, r4
 	ldr	r2, [r5, #CPU_XLAT]
 	rev	r2, r2                  @ (the pointer was stored little-endian; the halfword is only tested for 0)
 	lsr	r1, r0, #20
@@ -664,7 +516,6 @@ pjit_i_chk_xlat:
 	nop
 	b	pjit_goto
 	bx	lr
-	.endif
 
 @ ---- interpretive-mode exceptions ----------------------------------------------
 @ Reached from the SVC vector with r0-r12 still the guest's, SVC-mode sp/lr free
@@ -713,9 +564,6 @@ pjit_i_svc:
 	strd	r0, r1, [r5, #CPU_R0]
 	strd	r2, r3, [r5, #CPU_R2]
 	str	r12, [r5, #CPU_R12]
-	.ifdef	PJIT_PIN_D0
-	PARK_LE	r0                      @ D0 (r4) into cpu->d0: from here r4 is scratch until the guest runs again
-	.endif
 	mov	r3, sp                  @ r3 = the vector
 	mrs	r0, spsr                @ the guest's live flags, as of the svc
 	FLAGS_TO_CCR r0, r1
@@ -746,8 +594,8 @@ pjit_i_svc:
 	sub	r2, lr, r1                      @ not in the cache: a shared body. Whose?
 	cmp	r2, #DR_CACHE_BYTES
 	bhs	pjit_i_pc_mem                   @ lr is not in the cache either: interpretive or a block, the PC is in cpu->ipc
-	add	r0, lr, #15                     @ cached: the body was `bl`'d into, so lr is in the guest instruction's last slot,
-	bic	r0, r0, #15                     @ (rounded up: the instruction's end) in the cache
+	add	r0, lr, #(DR_SLOT_BYTES_ - 1)   @ cached: the body was `bl`'d into, so lr is in the guest instruction's last slot,
+	bic	r0, r0, #(DR_SLOT_BYTES_ - 1)   @ (rounded up: the instruction's end) in the cache
 	HOST2GUEST r0, r1, r2
 	mov	r4, r0
 	b	1f
@@ -761,6 +609,8 @@ pjit_i_pc_leader:                       @ the svc is the instruction's leader, i
 	add	r4, r0, #2
 1:	str	r4, [r5, #CPU_PC]       @ the guest PC, just past the instruction
 
+	cmp	r3, #VEC_INTERP         @ an instruction longer than its span (fill_overflow): its svc is in its first slot, so the PC just worked out (that slot's guest word + 2) is
+	beq	pjit_i_interp           @ the instruction's own address + 2
 	cmp	r3, #0x104              @ a step request (the differential harness's prefetch hook, tests/qemu/amiga_hook.S): the guest is parked, pjit_run() returns 0x104
 	beq	pjit_i_leave
 	cmp	r3, #VEC_RESET          @ RESET: on a board with a bus, pjit_run() returns and the platform pulses the line; elsewhere there is nothing to reset
@@ -771,11 +621,7 @@ pjit_i_pc_leader:                       @ the svc is the instruction's leader, i
 	.endif
 	cmp	r3, #VEC_STOP           @ STOP: with interrupts on it waits for one; otherwise it ends pjit_run()
 	bne	1f
-	.ifdef	PJIT_LATCH
 	ldrb	r0, [r5, #CPU_IRQ_UNMASK]       @ (the latch model has no windows: interrupts are on when irq_unmask says so)
-	.else
-	ldr	r0, [r5, #CPU_IRQ_WINDOWS]
-	.endif
 	cmp	r0, #0
 	beq	pjit_i_leave
 	b	pjit_i_stop
@@ -793,6 +639,18 @@ pjit_i_pc_leader:                       @ the svc is the instruction's leader, i
 	cmp	r3, #VEC_TRAP14
 	beq	pjit_i_trap14
 	b	pjit_i_deliver
+
+@ Interprets the instruction at r4 - 2, then goes on through the router (pjit_resume), with the guest's flags as of the svc.
+pjit_i_interp:
+	sub	r4, r4, #2
+	setend	be
+	str	r4, [r5, #CPU_IPC]      @ (a big-endian word)
+	ldrb	r0, [r5, #(CPU_SR + 1)]
+	SR_TO_FLAGS r0, r1
+	UNMASK	r0, r1
+	movw	lr, #:lower16:pjit_resume
+	movt	lr, #:upper16:pjit_resume
+	b	pjit_prefetch
 
 @ Test exit: put the guest back in cpu_state and return to pjit_run()'s caller.
 pjit_i_leave:
@@ -828,28 +686,10 @@ pjit_i_resume_next:
 	ldrb	r0, [r5, #(CPU_SR + 1)] @ resume after the TRAP with the guest's flags
 	SR_TO_FLAGS r0, r1
 	mov	r0, r4
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE
-	.endif
 	b	pjit_goto
 
 @ ---- interrupts ------------------------------------------------------------------
-@ Guest code runs with the host's IRQ masked, except in short *windows* at instruction
-@ boundaries: the interpreter's prefetch handler, the cache router (pjit_goto_parked)
-@ and the loop core (pjit_d_loop, which every backward branch inside a cache line goes
-@ through, so no loop can starve an interrupt). Between instructions r0-r3 are free and
-@ the guest PC is known, so an IRQ taken in a window can be delivered exactly:
-@
-@   pjit_irq_entry (IRQ mode): the platform hook acknowledges the device and says which
-@   68K level it posts; the highest posted level is kept in cpu->irq_level. If the SR's
-@   mask lets it through (level 7 always does), the interrupted window is abandoned and
-@   execution resumes at pjit_irq_deliver instead; otherwise it just resumes, and the
-@   level stays posted for pjit_irq_sr_i (run by the SR-writing instructions).
-@
-@   pjit_irq_deliver (System mode, IRQ masked): the guest PC goes in r4, the flags are
-@   parked, and the autovector (24 + level) is delivered like any other exception.
-	.ifdef	PJIT_LATCH
-@ The block runtime (pjit/blk.s, docs/design/BLOCK_RUNTIME.md section 7) has no windows: IRQs stay enabled in guest code and this handler only LATCHES. It runs in IRQ mode on its own
+@ IRQs stay enabled in guest code and this handler only LATCHES (docs/design/TIERING.md). It runs in IRQ mode on its own
 @ banked stack, saves what it touches, asks the platform which 68K level the device posts (cpu->irq_level keeps the highest), and if that level beats the SR mask sets
 @ cpu->irq_flag and empties the router's fast table (blk_fast), so the next dynamic transfer misses and enters the router, which polls. It returns with `pop {..., pc}^`,
 @ which restores CPSR from SPSR (N Z C V, GE = X, E): the interrupted code never knows. The guest polls at the router, at backward exit stubs and after an interpreted instruction.
@@ -874,43 +714,11 @@ pjit_irq_entry:
 	bls	2f                              @ masked: stays posted, the SR-writing instructions look again
 1:	mov	r2, #1
 	str	r2, [r5, #CPU_IRQ_FLAG]
-	.ifdef	PJIT_TIER
 	ldr	r2, [r5, #CPU_TAGS_MISS]        @ the slot router's fast path misses from now on: its slow path polls
 	str	r2, [r5, #CPU_TAGS_GOTO]
-	.endif
 	bl	pjit_bk_unlink                  @ chained loops reach the router within an iteration
 	bl	pjit_blk_fast_clear             @ every entry {an odd key, the slow path}: see blk.s (a zeroed entry matched a transfer to guest address 0)
 2:	ldmfd	sp!, {r0-r3, r12, pc}^
-	.else
-	.global	pjit_irq_entry
-	.type	pjit_irq_entry, %function
-pjit_irq_entry:
-	sub	lr, lr, #4
-	str	lr, [r5, #CPU_IRQ_SITE]         @ where the window was interrupted
-	bl	pjit_platform_irq               @ r0 = the level the device pins show now (0 = none)
-	ldr	r1, [r5, #CPU_IRQ_LEVEL]
-	cmp	r1, #8
-	moveq	r0, r1
-	mov	r1, r0
-	str	r1, [r5, #CPU_IRQ_LEVEL]
-	cmp	r1, #0
-	beq	2f
-	cmp	r1, #7
-	beq	1f                              @ level 7 is not maskable
-	ldrb	r2, [r5, #CPU_SR]               @ the SR's high byte (big-endian in memory)
-	and	r2, r2, #7
-	cmp	r1, r2
-	bls	2f                              @ masked: stays posted
-1:	mrs	r0, spsr
-	orr	r0, r0, #0x80
-	msr	spsr_c, r0                      @ come back with the IRQ masked
-	movw	lr, #:lower16:pjit_irq_deliver
-	movt	lr, #:upper16:pjit_irq_deliver
-	movs	pc, lr
-2:	ldr	lr, [r5, #CPU_IRQ_SITE]
-	movs	pc, lr                          @ back into the window
-
-	.endif
 
 @ An SR-writing instruction found an interrupt posted (cpu->irq_level != 0): the new mask may
 @ let it through. The SR in memory is current; the flags are not (they are rebuilt from its CCR).
@@ -919,28 +727,19 @@ pjit_irq_entry:
 	.global	pjit_irq_sr_i
 pjit_irq_sr_i:
 	setend	le
-	.ifdef	PJIT_PIN_D0
-	PARK_LE	r1
-	.endif
 	ldr	r0, [r5, #CPU_IPC]
 	rev	r0, r0
 	b	pjit_irq_poll
 	.global	pjit_irq_sr_d
 pjit_irq_sr_d:
 	setend	le
-	.ifdef	PJIT_PIN_D0
-	PARK_LE	r1
-	.endif
-	add	r0, lr, #15                     @ lr is in the instruction's last slot: round up to the next instruction
-	bic	r0, r0, #15
+	add	r0, lr, #(DR_SLOT_BYTES_ - 1)   @ lr is in the instruction's last slot: round up to the next instruction
+	bic	r0, r0, #(DR_SLOT_BYTES_ - 1)
 	HOST2GUEST r0, r1, r2
 	b	pjit_irq_poll
 	.global	pjit_irq_sr_r0
 pjit_irq_sr_r0:
 	setend	le
-	.ifdef	PJIT_PIN_D0
-	PARK_LE	r1
-	.endif
 pjit_irq_poll:                          @ E=LE, r0 = the guest PC
 	mov	r4, r0
 	rev	r1, r0
@@ -957,14 +756,12 @@ pjit_irq_poll:                          @ E=LE, r0 = the guest PC
 	beq	1f
 	cmp	r1, r2
 	bls	2f                              @ still masked: carry on
-1:	mov	r1, #0
-	str	r1, [r5, #CPU_IRQ_SITE]         @ (not the loop core)
+1:
 	b	pjit_irq_deliver
 2:	mov	r0, r4
 	b	pjit_goto_parked
 
-@ STOP with interrupts enabled: the guest has set its SR and now waits. The wait is an interrupt window
-@ (WFI between CPSIE and CPSID); an interrupt that the SR's mask lets through is delivered, with the
+@ STOP with interrupts enabled: the guest has set its SR and now waits (WFI, then a short unmasked moment between CPSIE and CPSID); an interrupt that the SR's mask lets through is delivered, with the
 @ PC after the STOP, exactly as at any other boundary; one that it holds back leaves the wait going.
 @ (Not reached by the SR-writing instructions' own poll: STOP's SR write is done by its body.)
 pjit_i_stop:
@@ -993,8 +790,7 @@ pjit_i_stop_poll:                       @ E=LE, r0 = the PC after the STOP
 	cpsid	i
 	mov	r0, r4
 	b	pjit_i_stop_poll
-1:	mov	r1, #0
-	str	r1, [r5, #CPU_IRQ_SITE]
+1:
 	b	pjit_irq_deliver
 
 	.global	pjit_irq_deliver
@@ -1004,25 +800,9 @@ pjit_irq_deliver:
 	tst	r0, #0x200                      @ E set: the guest's own world, flags live
 	setend	le
 	strne	r0, [r5, #CPU_JMP_CPSR]         @ (otherwise the router had already parked them)
-	@ the window the IRQ interrupted decides where the guest resumes
-	ldr	r1, [r5, #CPU_IRQ_SITE]
-	movw	r2, #:lower16:pjit_d_loop
-	movt	r2, #:upper16:pjit_d_loop
-	sub	r1, r1, r2
-	cmp	r1, #16
-	bhs	pjit_irq_pc_mem                 @ not the loop core: cpu->ipc is the resume PC
-	ldr	r0, [lr]                        @ the loop core: lr = the `b<cc> target` after its `bl`
-	lsl	r0, r0, #8
-	asr	r0, r0, #6                      @ its displacement, in bytes
-	add	r0, r0, lr
-	add	r0, r0, #8                      @ the host target (pc reads as .+8)
-	HOST2GUEST r0, r1, r2
-	mov	r4, r0
-	b	1f
-pjit_irq_pc_mem:
-	ldr	r4, [r5, #CPU_IPC]
+	ldr	r4, [r5, #CPU_IPC]              @ the guest resumes at cpu->ipc
 	rev	r4, r4
-1:	ldr	r0, [r5, #CPU_JMP_CPSR]
+	ldr	r0, [r5, #CPU_JMP_CPSR]
 	FLAGS_TO_CCR r0, r1
 	ldrb	r2, [r5, #(CPU_SR + 1)]
 	bic	r2, r2, #0x1F
@@ -1033,11 +813,9 @@ pjit_irq_pc_mem:
 	cmp	r3, #7
 	strhs	r0, [r5, #CPU_IRQ_LEVEL]        @ level 7 is an edge (NMI); a lower level stays until the device drops it (the SR mask now equals it; an RTE that lowers the mask looks again)
 	str	r0, [r5, #CPU_IRQ_FLAG]
-	.ifdef	PJIT_TIER
 	ldr	r0, [r5, #CPU_TAGS_BE]          @ the slot router's fast path is back
 	str	r0, [r5, #CPU_TAGS_GOTO]
 	mov	r0, #0
-	.endif
 	cmp	r3, #8                          @ the platform's RESET: pjit_run() returns 0x100 (the C side restarts the machine)
 	moveq	r3, #0x100
 	beq	pjit_i_leave
@@ -1323,9 +1101,7 @@ pjit_i_deliver:
 	str	r1, [r3]
 	dsb	sy
 	.endif
-	.ifdef	PJIT_LATCH
 	UNMASK	r3, r1                          @ interrupts on: the guest runs with the host's IRQ enabled (the latch)
-	.endif
 	.ifdef	PJIT_DLOG
 	.weak	pjit_flog
 	str	r2, [r5, #CPU_R2]               @ debug: a ring of {sp after the push, the new SR, the first two frame words read back} per delivery (big-endian words; word 0 = the byte offset of the next entry)
@@ -1348,7 +1124,4 @@ pjit_i_deliver:
 pjit_exc_end:                           @ (a data abort between pjit_exc_begin and here is a fault while delivering one: the 68000 halts)
 	SR_TO_FLAGS r0, r1              @ (the exception leaves the CCR as it was)
 	mov	r0, r2                  @ run the handler: interpretive or cached, the router decides
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE
-	.endif
 	b	pjit_goto

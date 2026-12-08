@@ -22,7 +22,7 @@ prototype (tools/gen/blockasm.py) uses.
                  the instruction (L = 0 none, 1 N Z V C, 2 X, 3 both; bit 0 = N Z V C, bit 1 = X) two bits,
                  the groups it wants BEFORE it (L in bits 2L+1:2L). Bits 31:8:
                  0 = the sequence is the same for every L (the entry in pjit_bt), else 1 + the index of the
-                 variant set. Bits 29:28: offset folding (PJIT_BLK_FOLD, not with liveness): the leader is a
+                 variant set. Bits 29:28: offset folding: the leader is a
                  load / store with a register offset r1 (bit 28) / r2 (bit 29) that no later word reads, so a
                  constant displacement from the prefix can become an immediate offset and the prefix for that
                  operand is not emitted. Bit 31: the sequence can raise an exception from inside
@@ -35,8 +35,10 @@ prototype (tools/gen/blockasm.py) uses.
   pjit_bn        the natural-polarity forms (Gen.natural: the compare leaves the ARM's own C, its Bcc swaps CS / CC)
                  as [leader][descriptor] pairs, only for the opcodes that have one: $B000-$BFFF (CMP, CMPA) at
                  entries 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (pjit/blk.s BN_INDEX).
-  pjit_bfr       a byte per opcode: whether its sequence reads N Z V C (the natural-polarity check of pass 1).
-  pjit_bt_helpers  the helper routines' addresses, by index."""
+  pjit_bfr       a bit per opcode, eight to a byte (bit op & 7 of byte op >> 3): whether its sequence reads N Z V C (the natural-polarity check of pass 1).
+  pjit_bt_helpers  the helper routines' addresses, by index.
+
+The sequences are the generator's for D0 in r4 (PJIT_D0_R4=1): block code keeps D0 there (pjit/blk.s)."""
 
 import sys, os
 
@@ -100,7 +102,7 @@ def winfo(w):
     scratch registers r0-r3 it writes, bit 4 it is a
     branch / call / barrier (the mirror map ends there and the rest of the instruction is left alone), bit 5
     it contains a branch, call or svc (a body with one cannot
-    have a forwarded load deleted: a branch inside it has to land where it did), bit 29 (pinned D0) it writes
+    have a forwarded load deleted: a branch inside it has to land where it did), bit 29 (D0 in r4) it writes
     r4 and is not a D0 store the map knows: the mirrors of D0 are stale.
     """
     a = armdce.analyse(w)
@@ -109,7 +111,7 @@ def winfo(w):
         (a.writes & 0xF)
         | (1 << 4 if (a.barrier or a.branch is not None) else 0)
         | (1 << 5 if hasbr else 0)
-        | (1 << 29 if (fwd.PIN_D0 and not isinstance(w, tuple) and a.writes >> 4 & 1) else 0)
+        | (1 << 29 if (fwd.D0_R4 and not isinstance(w, tuple) and a.writes >> 4 & 1) else 0)
     )
 
 
@@ -182,9 +184,6 @@ def unschedulable(w):
     return info is None or schedtab.flags(int(w), info) is None or int(w) >> 28 == 15
 
 
-LIVE = "--live" in sys.argv  # the flag-liveness variants (pjit_bvar) only with --live: PJIT_BLK_LIVE
-
-
 def build(g):
     global D0
     D0 = g.D0
@@ -255,10 +254,7 @@ def build(g):
             if nat:
                 # (the natural variant shares the entry: its fold mask must hold for both)
                 fm &= mt.fold_bits(nat) if not isinstance(nat[0], tuple) else 0
-            if not LIVE:
-                # no liveness (PJIT_BLK_LIVE = 0): every instruction keeps all its flags, no variants
-                bv.append(0xFF | trap << 31 | nosched << 30 | fm << 28)
-            elif all(ws[L] == ws[3] for L in range(3)):
+            if all(ws[L] == ws[3] for L in range(3)):
                 bv.append(tr | trap << 31 | nosched << 30 | fm << 28)
             else:
                 key = tuple(tuple(entry(BT_PLAIN, ws[L])) for L in range(3))
@@ -313,7 +309,10 @@ def main():
     ]
     o += (
         ["pjit_bfr:"]
-        + ["\t.byte\t" + ", ".join("%d" % w for w in bfr[i : i + 32]) for i in range(0, len(bfr), 32)]
+        + [
+            "\t.byte\t" + ", ".join("%d" % sum(bfr[8 * j + k] << k for k in range(8)) for j in range(i, i + 32))
+            for i in range(0, len(bfr) // 8, 32)
+        ]
         + ["\t.balign 4"]
     )
     o += ["pjit_bbody:"]
@@ -334,7 +333,8 @@ def main():
         + ["\t.word\t" + ", ".join("0x%08X" % w for w in bvar[i : i + 8]) for i in range(0, len(bvar), 8)]
         + ["\t.word\t0"]
     )
-    o += ["pjit_bt_helpers:"] + ["\t.word\t%s" % h for h in HELPERS]
+    # block code keeps D0 in r4 (mk/gen.mk runs this with PJIT_D0_R4=1): its MOVEM helpers are handle_movem_r4.s's
+    o += ["pjit_bt_helpers:"] + ["\t.word\t%s" % (h + "_r4" if h.startswith(("movem_", "m2r_", "r2m_")) else h) for h in HELPERS]
     # every table starts on 16 bytes: the bundle packer stores a part that does not as plain bytes (tools/pack/lzt.py), which compresses far worse
     o = [x for l in o for x in ((["\t.balign 16"] if l.startswith("pjit_") and l.endswith(":") else []) + [l])]
     print("\n".join(o))

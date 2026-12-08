@@ -4,7 +4,7 @@
 # e.g.  tools/bbb/scan.sh tiered "" "" 0 160 400 1000
 #       tools/bbb/scan.sh T=64 "-Wa,--defsym,PJIT_TIER_T=64" "" 0 160       (the threshold; or make TIER_T=64 via MAKEX)
 #       tools/bbb/scan.sh arena=64K "" "-DBLK_RING_KB=64" 0 160             (the block arena)
-# MAKEX="PIN_D0=1" passes more variables to make.  Every pad is built at once in its own variant build/$VARIANT/p<pad> ($VARIANT default: scan; JOBS at a time,
+# MAKEX="TIER_T=16" passes more variables to make.  Every pad is built at once in its own variant build/$VARIANT/p<pad> ($VARIANT default: scan; JOBS at a time,
 # default all CPUs); only the runs on the board are one after the other.
 # Prints "<label> dhry pad N: <cycles per run> <mispredicts>" and "<label> TB pad N: <cycles>".
 setopt null_glob

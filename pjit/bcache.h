@@ -7,7 +7,7 @@
 ///     where hw is the last byte of the segment being written. Entering a segment (the cursor moves into it) kills the whole old content of that slot at
 ///     once; nothing is ever cleared, nothing walks the blocks. A set's victim is its oldest way (dead ways are the oldest): FIFO, no LRU state.
 ///   * Links: a stub is a patchable word in a block (type 0: forward jump, restored to `mov lr,pc`; type 1: static call, `bl h_call`; type 2: backward stub,
-///     `bl h_exit`; every linked stub is a plain `b`). bc_link patches it to a branch to the target block and files a 4-byte record in the target segment's list; when that segment is
+///     `bl h_exit`; type 3: the branch of a guarded stub, `bl h_gcall`; every linked stub is a plain `b`). bc_link patches it to a branch to the target block and files a 4-byte record in the target segment's list; when that segment is
 ///     entered every stub that still points into it is put back (a record whose stub segment has been recycled since, tracked by a per-segment epoch, is
 ///     skipped). A list holds LMAX records; when full the stub simply stays unlinked. Invariant L: no live stub is linked to a dead block.
 ///   * bc_flush kills every block at once by moving hw a whole ring ahead (O(segments), independent of the cache contents).
@@ -39,7 +39,8 @@ typedef struct {
     uint32_t list_shift;    /* +48 log2 of a link list's size in bytes (bc_list_shift) */
     uint32_t lmax;          /* +52 the records a list holds: (1 << (list_shift - 2)) - 1 */
     uint32_t save[10];      /* +56 r4-r11 and lr while a routine runs (no stack in runtime asm) */
-} bcache_t;                 /* 96 bytes */
+    uint32_t h_gcall;       /* +96 where an unlinked guarded stub (type 3) calls */
+} bcache_t;                 /* 100 bytes */
 
 /// Boot-time setup. Sizes are powers of two; seg_bytes <= ring_bytes; ring 16-byte aligned; tags needs sets * 32 bytes, links nseg << bc_list_shift(seg_bytes), epochs nseg.
 static inline void bc_init(bcache_t *bc, void *ring, uint32_t ring_bytes, uint32_t seg_bytes, void *tags, uint32_t sets, void *links, void *epochs)
@@ -47,7 +48,7 @@ static inline void bc_init(bcache_t *bc, void *ring, uint32_t ring_bytes, uint32
     uint32_t nseg = ring_bytes / seg_bytes, sh = 0;
     while ((1u << sh) < seg_bytes) sh++;
     bc->ring = (uint32_t)ring; bc->mask = ring_bytes - 1; bc->tags = (uint32_t)tags; bc->set_mask = sets - 1; bc->seg_shift = sh;
-    bc->links = (uint32_t)links; bc->epochs = (uint32_t)epochs; bc->h_exit = bc->h_call = bc->hook = 0;
+    bc->links = (uint32_t)links; bc->epochs = (uint32_t)epochs; bc->h_exit = bc->h_call = bc->h_gcall = bc->hook = 0;
     for (uint32_t i = 0; i < sets * 8; i++) ((uint32_t *)tags)[i] = 0;
     bc->list_shift = bc_list_shift(seg_bytes); bc->lmax = (1u << (bc->list_shift - 2)) - 1;
     for (uint32_t i = 0; i < (nseg << bc->list_shift) / 4; i++) ((uint32_t *)links)[i] = 0;

@@ -24,7 +24,7 @@ through the cache (`_dr`; the `_dr` file is three lines that define `PJIT_TEST_D
 
 * **single instructions and addressing modes** — `smoke_*_exec` (ALU, BCD, BTST, branches, calls, multiply/divide, MOVEP, supervisor mode, user traps, extension words, `smoke_ea_alu_*`, `smoke_xmodes_*`, `smoke_index*`, `smoke_alias_*`, `smoke_movem_*`), `smoke_div`, `smoke_exception_*`, `smoke_control_*`, `smoke_irq_*`;
 * **the generated tables** — `smoke_tables`, `smoke_ot`, `smoke_ext_audit*`;
-* **the caches** — `smoke_links`, `smoke_rts`, `smoke_defer`, `smoke_fuse`, `smoke_bsrb`, `smoke_loops`, `smoke_bcache`, `smoke_blkfast_empty`, `smoke_evict_stress`, `smoke_fill_spill`, `smoke_fill_pad`, `smoke_lzt`, `smoke_xlazy`;
+* **the caches** — `smoke_links`, `smoke_rts`, `smoke_gcall`, `smoke_pred`, `smoke_defer`, `smoke_fuse`, `smoke_bsrb`, `smoke_loops`, `smoke_bcache`, `smoke_blkfast_empty`, `smoke_evict_stress`, `smoke_fill_spill`, `smoke_fill_pad`, `smoke_lzt`, `smoke_x_lines`;
 * **whole programs** — `smoke_tinybasic` (a BASIC interpreter, `test_progs/tinybasic.c`, runs a program), `smoke_kernels` (C kernels), and, when their data is present, `smoke_kcmp` (the same C compiled for the 68000 and run natively on the ARM, compared), `smoke_corpus`, `smoke_doynax`;
 * **not in `make test`**: `smoke_dhrystone*`, `smoke_bogomips*`, `smoke_native_bogomips` (the programs the benchmarks build on), `smoke_dhrystone_trace`, `trace_tinybasic`, `hist_tinybasic` (write instruction traces and opcode histograms for `tools/study/`), `smoke_tiers` (one small program through every tier, for `tools/study/tiers.py`), `amiga_diff` + `amiga_hook` (the differential harness, `tools/amiga/`).
 
@@ -42,7 +42,12 @@ Timings move 5–10% with code alignment, so `tools/bbb/scan.sh` runs a build ov
 | test | measures |
 |---|---|
 | `bbb_dhrystone`, `bbb_tinybasic` | the headline numbers: cycles per Dhrystone run, a BASIC sieve, interpreted and cached |
-| `bbb_bogomips`, `bbb_branch`, `bbb_micro` | a delay loop; cycles and mispredicts per control-flow construct; the building blocks of the emitted sequences |
+| `bbb_bogomips`, `bbb_branch`, `bbb_micro` | a delay loop (on D5 and on D0); cycles and mispredicts per control-flow construct; the building blocks of the emitted sequences |
+| `bbb_callmix` | a loop of calls into short routines, the shape of SysInfo's speed test |
+| `bbb_libcall` | library calls the way AmigaOS makes them, `JSR -x(A6)` into a jump table: every call site with one base, and with two bases in turn |
+| `bbb_sram` | a cache-line fill from the DDR, the L2, and (on a Buffee) the CPU's SRAM and OCMC0 under each cache policy |
+| `bbb_stream` | guest loops that walk memory (`MOVE.L (A0)+,(A1)+`, `ADD.L (A0)+,D1`) over 1 MB from the DDR and 64 KB in the L2, cycles per line |
+| `bbb_fabric` | the DDR's line-fill latency and an in-order read stream at each interconnect clock (L3F 200 to 333 MHz, the core PLL's M4 divider changed and put back); the stream with PLD and with several loads in flight |
 | `bbb_opcost`, `bbb_wcet`, `bbb_claimcost`, `bbb_cadence` | the cached cost of single opcodes; best and worst latency of one instruction; where a line claim's cycles go; run-to-run and alignment determinism |
 | `bbb_chain`, `bbb_chain_prof` | first-run latency of the slot cache and the block runtime (with a PMU sampler) |
 | `bbb_firstop` | the first execution of code, interpreted and through the slot cache cold and warm: a new line, a new CLE, straight-line code run once, a loop run once |
@@ -50,7 +55,7 @@ Timings move 5–10% with code alignment, so `tools/bbb/scan.sh` runs a build ov
 | `bbb_dhcycles`, `bbb_mispred`, `bbb_tbsample`, `bbb_tbcycles` | PMU sampling profilers: where the cycles / mispredicts of Dhrystone and the BASIC interpreter happen |
 | `bbb_corpus` | the 68000 corpus (`tools/data/corpus.py`), cold and warm cycles per program |
 | `bbb_bcache` | the instruction-cache maintenance after patching a block stub — the one thing QEMU cannot check |
-| `bbb_irq`, `bbb_window` | interrupts through the block runtime; what an interrupt window costs |
+| `bbb_irq` | interrupts through the block runtime |
 | `bbb_lzt` | the speed of the table-bundle decoder (the bundle is packed from the image's own tables when it is built) |
 
 ## tests/buffee — on the board

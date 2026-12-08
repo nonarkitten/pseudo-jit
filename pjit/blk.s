@@ -1,4 +1,4 @@
-@ pjit/blk.s -- the block runtime, slice 1 (docs/design/BLOCK_RUNTIME.md). Replaces runtime_dr.s in a BLK=1 build.
+@ pjit/blk.s -- the block runtime (docs/design/BLOCK_RUNTIME.md): hot code, promoted from the slot cache (runtime_dr.s, docs/design/TIERING.md).
 @
 @ The router (pjit_goto), the exit trampolines, and the translator: 68K code at a guest address -> one block of ARM code in the bcache ring, built from the
 @ per-opcode tables of tools/gen/btables.py (build/btables.s): the generator's sequences, copied after the extension-word prefix. No liveness, forwarding,
@@ -18,31 +18,10 @@
 	.text
 	.include "asm_offsets.inc"
 
-@ Build-time configuration (Makefile: BLK_LIVE, BLK_FWD, BLK_INLINE_RTS, BLK_INLINE_GOTO; the defaults are the measured winners, docs/building.md):
-@   PJIT_BLK_LIVE         1  flag liveness (pass 2 and the per-instruction variants, with the natural-polarity compares): Dhrystone -7.5%, Tiny BASIC 0 (1.2 MB of tables)
-@   PJIT_BLK_FWD          1  load forwarding: -2%
-@   PJIT_BLK_INLINE_RTS   1  the shadow-stack check inline at every RTS: -3.5% / -6.5%
-@   PJIT_BLK_INLINE_GOTO  0  the fast-table lookup inline at dynamic JMP / JSR: +0.7% / -1.7%: off
-@   PJIT_BLK_SCHED        1  the list scheduler + register allocator over each run of plain instructions (pjit/blksched.s)
-@   PJIT_BLK_FOLD         1  offset folding: a prefix constant used as a load / store register offset becomes an immediate offset (with or without PJIT_BLK_LIVE)
-	.ifndef	PJIT_BLK_LIVE
-	.set	PJIT_BLK_LIVE, 1
-	.endif
-	.ifndef	PJIT_BLK_FWD
-	.set	PJIT_BLK_FWD, 1
-	.endif
-	.ifndef	PJIT_BLK_INLINE_RTS
-	.set	PJIT_BLK_INLINE_RTS, 1
-	.endif
-	.ifndef	PJIT_BLK_INLINE_GOTO
-	.set	PJIT_BLK_INLINE_GOTO, 0
-	.endif
-	.ifndef	PJIT_BLK_FOLD
-	.set	PJIT_BLK_FOLD, 1
-	.endif
-	.ifndef	PJIT_BLK_SCHED
-	.set	PJIT_BLK_SCHED, 1
-	.endif
+@ What the translator does to a block, each measured on the board (HISTORY): flag liveness (pass 2 and the per-instruction variants, with the natural-polarity
+@ compares: Dhrystone -7.5%), load forwarding (-2%), the shadow-stack check inline at every RTS (-3.5% / -6.5%), offset folding (a prefix constant used as a
+@ register offset becomes an immediate offset), and the list scheduler + register allocator over each run of plain instructions (pjit/blksched.s). The
+@ switches below are debugging aids (Makefile: BLK_SCHED_MAX, BLK_SCHED_MIN, BLK_SCHED_LOG, BLK_PROF).
 	.ifndef	PJIT_BLK_SCHED_MAX
 	.set	PJIT_BLK_SCHED_MAX, 1000000          @ (a bisecting aid: only the first N regions of a run are scheduled)
 	.endif
@@ -115,38 +94,9 @@
 	isb
 	.endm
 
-@ D0 is pinned in r4 (PJIT_PIN_D0, runtime.s): block code keeps it there; the router and translator use r4 as scratch, so the router PARKS it in cpu->d0 on the way in
-@ (pjit_blk_go) and UNPARKS it on every way back into guest code.
-	.ifdef	PJIT_PIN_D0
-	.macro	PARK_LE t
-	rev	\t, r4
-	str	\t, [r5, #CPU_D0]
-	.endm
-	.macro	UNPARK_BE
-	ldr	r4, [r5, #CPU_D0]
-	.endm
-	.endif
-
 @ =================================================================================================================================
 @ The router.  pjit_goto: r0 = the guest address to continue at; E=BE, the guest's flags live (nothing here may rely on r0-r3 being preserved).
 @ Every control transfer that is not a linked block-to-block branch comes through here, as does pjit_run.
-	.ifndef	PJIT_TIER                       @ (a tiered build has ONE pjit_goto, pjit/runtime_dr.s's, which also probes blk_fast: PLAN tiering)
-	.global	pjit_goto
-	.type	pjit_goto, %function
-pjit_goto:                              @ the fast path: a direct-mapped table of {guest, block} (both byte-swapped), no flag touched, nothing parked
-	GET	r1, blk_fast
-	ubfx	r2, r0, #1, #BLK_FAST_BITS
-	add	r1, r1, r2, lsl #3
-	ldr	r2, [r1]
-	ldr	r3, [r1, #4]
-	eor	r2, r2, r0
-	clz	r2, r2
-	lsr	r2, r2, #5                      @ 1 on a hit
-	add	pc, pc, r2, lsl #2              @ pc reads as .+8: the entry below the nop
-	nop
-	b	pjit_blk_slow
-	bx	r3
-	.endif
 	.global	pjit_blk_slow
 pjit_blk_slow:
 	mov	r1, #0                          @ no stub to link
@@ -155,22 +105,16 @@ pjit_blk_go:                            @ r0 = target, r1 = the stub that led he
 	mrs	r2, cpsr
 	setend	le
 	str	r2, [r5, #CPU_JMP_CPSR]
-	.ifdef	PJIT_PIN_D0
-	PARK_LE	r2
-	.endif
 	b	pjit_blk_park
 
-	.ifndef	PJIT_TIER
-	.global	pjit_goto_parked
-pjit_goto_parked:                       @ E=LE, flags already parked; r0 = target (exception delivery, STOP, ...)
-	mov	r1, #0
-	.endif
 	.global	pjit_blk_park
 pjit_blk_park:
 	cpsid	i                              @ the router and translator run with the host IRQ masked (the latch would patch links under it); the ways back into guest code unmask
 	GET	r3, pjit_blk
 	str	r1, [r3, #BLK_STUB_IN]
 	str	r0, [r3, #BLK_TARGET]
+	mov	r2, #0
+	str	r2, [r3, #BLK_GVEC]
 	add	r2, r3, #BLK_PARK
 	stmia	r2, {r6-r13}                    @ A0-A7
 	ldr	sp, [r3, #BLK_STACK]
@@ -185,10 +129,8 @@ pjit_blk_park:
 	bl	blk_stub_epoch
 	str	r0, [r8, #BLK_STUB_EP]
 	mov	r0, r9                          @ (the target again)
-	.ifdef	PJIT_TIER
 	cmp	r10, #20                        @ BLK_STUB_CODE: the slot router found an unregistered line of guest code (pjit_platform_code)
 	beq	pjit_blk_code
-	.endif
 	ldr	r1, [r5, #CPU_FLUSH_REQ]        @ a guest write hit translated code: flush both tiers now, with the guest parked and on this private stack
 	cmp	r1, #0
 	bne	pjit_blk_flush
@@ -200,11 +142,9 @@ pjit_blk_cont:
 	IRQ_VERIFY r1, r2, r3
 	mov	r2, #0
 	str	r2, [r5, #CPU_IRQ_FLAG]
-	.ifdef	PJIT_TIER
 	ldr	r2, [r5, #CPU_TAGS_BE]          @ the slot router's fast path is back
 	str	r2, [r5, #CPU_TAGS_GOTO]
 	mov	r2, #0
-	.endif
 	cmp	r1, #0
 	beq	1f
 	cmp	r1, #7
@@ -236,11 +176,16 @@ pjit_blk_cont:
 	orr	r1, r2, r1, lsl #16             @ the vector's target
 	cmp	r1, r0
 	beq	2f                              @ (a vector to itself is translated: the guest loops there, and its exit stub polls for interrupts)
+	ldr	r2, [r8, #BLK_GVEC]
+	and	r3, r10, #3
+	cmp	r2, #0
+	cmpeq	r3, #3                          @ a guarded stub, and the first vector on the way: it is linked to the vector's target behind a guard that reads the
+	movne	r10, #0                         @ vector on every call (pjit_blk_gvec), so a SetFunction is seen
+	strne	r10, [r8, #BLK_STUB_IN]
+	str	r0, [r8, #BLK_GVEC]
 	mov	r0, r1
 	mov	r9, r1
 	str	r1, [r8, #BLK_TARGET]
-	mov	r10, #0
-	str	r10, [r8, #BLK_STUB_IN]
 	b	.Lblk_target
 2:
 	mov	r1, r0
@@ -248,7 +193,6 @@ pjit_blk_cont:
 	bl	bc_lookup
 	cmp	r0, #0
 	bne	1f
-	.ifdef	PJIT_TIER
 	cmp	r10, #12                        @ BLK_STUB_PROMOTE (8; 12: a target that had a block before): the slot router found this target hot: translate it
 	cmpne	r10, #8
 	beq	pjit_blk_force
@@ -264,10 +208,8 @@ pjit_blk_force:
 	subne	r0, r0, #1
 	strne	r0, [r8, #BLK_TIER_PAUSE]
 	bne	pjit_blk_to_slot
-	.endif
 	mov	r0, r9
 	bl	blk_translate
-	.ifdef	PJIT_TIER
 	ldr	r1, [r8, #BLK_STUB_IN]          @ a build: counted; a rebuild (the target had a block before) too. Per epoch of 32 builds, more than 8 rebuilds = the arena is too small for the
 	ldr	r2, [r8, #BLK_TIER_BUILDS]      @ hot code (blocks evicted and rebuilt): refuse the next 256 promotions, so a thrashing arena costs no more than the slot tier
 	ldr	r3, [r8, #BLK_TIER_REBUILDS]
@@ -283,7 +225,6 @@ pjit_blk_force:
 	mov	r3, #0
 2:	str	r2, [r8, #BLK_TIER_BUILDS]
 	str	r3, [r8, #BLK_TIER_REBUILDS]
-	.endif
 1:	mov	r11, r0                         @ r11 = the block
 	ldr	r10, [r8, #BLK_STUB_IN]         @ (the translator uses r10)
 	cmp	r10, #0x100
@@ -294,11 +235,9 @@ pjit_blk_force:
 	cmp	r0, r1
 	movne	r10, #0                         @ the stub's segment was reclaimed during the translation: nothing to link
 4:
-	.ifdef	PJIT_TIER
 	cmp	r10, #12
 	cmpne	r10, #8
 	moveq	r10, #0                         @ (a promotion has no stub to link)
-	.endif
 	ldr	r0, [r8, #BLK_TARGET]
 	GET	r1, blk_fast                    @ the fast table now has this target
 	ubfx	r2, r0, #1, #BLK_FAST_BITS
@@ -316,7 +255,10 @@ pjit_blk_force:
 	cmp	r3, #BLK_MAXBK                  @ (every registered link undone; each of those loops links again on its next exit to the router), so a new loop is never left unlinked:
 	blo	3f                              @ an unlinked back edge enters the router on every iteration
 	bl	pjit_bk_unlink                  @ (clobbers r0-r3, r12; r8-r11 stay)
-3:	mov	r0, r8                          @ link the stub that brought us here to its target
+3:	and	r3, r10, #3
+	cmp	r3, #3
+	beq	blk_link_guarded
+	mov	r0, r8                          @ link the stub that brought us here to its target
 	bic	r1, r10, #3
 	mov	r2, #0
 	tst	r10, #2
@@ -326,8 +268,9 @@ pjit_blk_force:
 	ldr	r12, [r1, r12]
 	cmp	r12, #0
 	orrne	r2, r2, #4                      @ the stub has a site: bc_link aims it at the target as well
-	mov	r3, r11
+	add	r3, r11, #4                     @ past the load of D0: block code already has it in r4 (blk_d0pass)
 	bl	bc_link
+.Lblk_linked:
 	and	r3, r10, #3
 	cmp	r3, #1
 	bne	3f
@@ -344,43 +287,24 @@ pjit_blk_force:
 	add	r1, r1, r0                      @ (counts the links made, not the attempts)
 	str	r1, [r8, #BLK_N_EXITS]
 2:	PMARK	8
-	.ifdef	PJIT_PIN_D0
-	mov	lr, r11                         @ (r8-r11 are guest registers again after the ldmia: keep the block in lr; r4 is D0)
-	.else
 	mov	r4, r11                         @ (r8-r11 are guest registers again after the ldmia: keep the block in r4, which is not one)
-	.endif
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}                    @ the guest's registers
 	ldr	r1, [r5, #CPU_JMP_CPSR]
 	UNMASK	r2, r3
 	setend	be
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE
-	msr	cpsr_f, r1
-	bx	lr
-	.else
 	msr	cpsr_f, r1
 	bx	r4
-	.endif
 
 pjit_blk_interp:                        @ below the threshold: the interpreter, PC = the target
-	.ifdef	PJIT_PIN_D0
-	mov	r0, r9                          @ (the PC rides in r0: r4 is D0, r9 is a guest register after the ldmia)
-	.else
 	mov	r4, r9
-	.endif
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}
 	ldr	lr, [r5, #CPU_PREFETCH_HOOK]
 	ldr	r1, [r5, #CPU_JMP_CPSR]
 	UNMASK	r2, r3
 	setend	be
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE
-	str	r0, [r5, #CPU_IPC]
-	.else
 	str	r4, [r5, #CPU_IPC]
-	.endif
 	msr	cpsr_f, r1
 	b	pjit_prefetch
 
@@ -390,16 +314,15 @@ pjit_blk_flush:
 	cmp	r10, #16                        @ BLK_STUB_FLUSH: the slot router asked: back to it
 	mov	r10, #0
 	str	r10, [r8, #BLK_STUB_IN]
-	.ifdef	PJIT_TIER
 	beq	pjit_blk_to_slot
-	.endif
 	b	pjit_blk_cont
 
-	.ifdef	PJIT_TIER
 pjit_blk_code:                          @ r9 = a guest address in an unregistered 128-byte line: announce the line (and the 16 bytes an instruction may spill) to the platform
 	bic	r0, r9, #127
 	mov	r1, #144
 	bl	pjit_platform_line
+	cmp	r0, #0                          @ 0: the platform keeps the line untranslated (an open page): the interpreter runs it
+	beq	pjit_blk_interp
 	b	pjit_blk_to_slot
 
 pjit_blk_to_slot:                       @ (E=LE, flags parked, r8 = pjit_blk, r9 = the target) give the guest back to the slot tier
@@ -407,29 +330,19 @@ pjit_blk_to_slot:                       @ (E=LE, flags parked, r8 = pjit_blk, r9
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}
 	b	pjit_goto_parked
-	.endif
 
 pjit_blk_one:                           @ the interpreter, for exactly one instruction; it returns through pjit_blk_after_one
 	ldr	r1, [r8, #BLK_N_ONE]
 	add	r1, r1, #1
 	str	r1, [r8, #BLK_N_ONE]
-	.ifdef	PJIT_PIN_D0
-	mov	r0, r9
-	.else
 	mov	r4, r9
-	.endif
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}
 	GET	lr, pjit_blk_after_one
 	ldr	r1, [r5, #CPU_JMP_CPSR]
 	UNMASK	r2, r3
 	setend	be
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE
-	str	r0, [r5, #CPU_IPC]
-	.else
 	str	r4, [r5, #CPU_IPC]
-	.endif
 	msr	cpsr_f, r1
 	b	pjit_prefetch
 
@@ -438,13 +351,8 @@ pjit_blk_after_one:                     @ E=BE, flags live, cpu->ipc = the next 
 	b	pjit_goto
 
 pjit_blk_odd:                           @ an odd PC: address error on the fetch
-	.ifdef	PJIT_PIN_D0
-	rev	r3, r9
-	str	r3, [r5, #CPU_IPC]
-	.else
 	rev	r4, r9
 	str	r4, [r5, #CPU_IPC]
-	.endif
 	mov	r0, r9
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}
@@ -453,38 +361,133 @@ pjit_blk_odd:                           @ an odd PC: address error on the fetch
 	ldr	r2, [r5, #CPU_JMP_CPSR]
 	mov	r1, #0x18                       @ program space, read
 	setend	be
-	.ifdef	PJIT_PIN_D0
-	UNPARK_BE                               @ (the exception entry parks D0 again)
-	.endif
 	msr	cpsr_f, r2
 	svc	#VEC_ADDRESSERR
 
 @ ---- the exit stubs land here: E=BE, flags live, lr = the address of the stub's literal ----
+@ (each stores D0 back first: "D0 in r4 inside a block" below)
+	.equ	BLK_GOTO, pjit_blk_goto
+pjit_blk_goto:                          @ a block's jump to the router (dynamic JMP / JSR, an RTS that missed its shadow entry): lr stays
+	str	r4, [r5, #CPU_D0]
+	b	pjit_goto
 	.global	pjit_blk_exit
 pjit_blk_exit:
+	str	r4, [r5, #CPU_D0]
 	ldr	r0, [lr]
 	rev	r0, r0                          @ (the literal was written little-endian)
 	sub	r1, lr, #8                      @ the stub: link it
 	b	pjit_blk_go
 	.global	pjit_blk_exit_one
 pjit_blk_exit_one:
+	str	r4, [r5, #CPU_D0]
 	ldr	r0, [lr]
 	rev	r0, r0
 	mov	r1, #1
 	b	pjit_blk_go
 	.global	pjit_blk_call_exit
 pjit_blk_call_exit:                     @ a call stub's `bl`: lr = the stub's end, the patchable word is lr - 4; r0 = the target
+	str	r4, [r5, #CPU_D0]
 	sub	r1, lr, #4
 	orr	r1, r1, #2                      @ (a call stub)
 	b	pjit_blk_go
 
 	.global	pjit_blk_exit_b
 pjit_blk_exit_b:                        @ a backward jump stub (its link is undone whenever an interrupt is latched, so the router polls): lr = the literal, the patched word is lr - 8
+	str	r4, [r5, #CPU_D0]
 	ldr	r0, [lr]
 	rev	r0, r0
 	sub	r1, lr, #8
 	orr	r1, r1, #1
 	b	pjit_blk_go
+
+@ A guarded stub (a dynamic JSR / JMP: the target is computed, so it can differ from one execution to the next) is three words:
+@     nop                          linked: bl pjit_blk_gptr, or bl pjit_blk_gvec when the target was a JMP abs.L vector
+@     bl pjit_blk_gcall_exit       linked: b <the target's block>  (a type-3 link: when the block dies, bc_turnover puts the bl back)
+@     .word <guest target>         big-endian: the target, or the vector's target
+@ The guard compares, with the guest's flags saved and put back (JSR and JMP leave the CCR alone), and returns to the branch when the target is the one linked;
+@ otherwise it goes to the router, which does not relink the stub (a call site with several targets does not thrash). E=BE, flags live; r0 = the target; r1-r3 free.
+	.global	pjit_blk_gcall_exit
+pjit_blk_gcall_exit:                    @ the stub's second word, unlinked: lr = its third word. Linked only once the target (a vector's target) has a block; until then the
+	str	r4, [r5, #CPU_D0]               @ router's fast path, as for any dynamic transfer (a target that never gets one, in chip RAM, pays nothing more)
+	mrs	r1, cpsr
+	mov	r2, r0                          @ the key in blk_fast: the target, or the target of the vector there
+	tst	r0, #1
+	bne	9f
+	ldrh	r3, [r0]
+	sub	r3, r3, #0x4E00
+	teq	r3, #0xF9
+	ldreqh	r2, [r0, #2]
+	ldreqh	r3, [r0, #4]
+	orreq	r2, r3, r2, lsl #16
+	movw	r3, #:lower16:blk_fast
+	movt	r3, #:upper16:blk_fast
+	ubfx	r4, r2, #1, #BLK_FAST_BITS      @ (r4 is free: D0 is stored)
+	add	r3, r3, r4, lsl #3
+	ldr	r4, [r3]                        @ (E=BE: the entry's guest address)
+	teq	r4, r2
+	bne	9f
+	msr	cpsr_f, r1
+	sub	r1, lr, #8
+	orr	r1, r1, #3                      @ (a guarded stub)
+	b	pjit_blk_go
+9:	msr	cpsr_f, r1
+	b	pjit_goto
+	.global	pjit_blk_gptr
+pjit_blk_gptr:                          @ the target itself must be the one linked: lr = the stub's second word
+	mrs	r1, cpsr
+	ldr	r2, [lr, #4]
+	teq	r2, r0
+	bne	1f
+	msr	cpsr_f, r1
+	bx	lr
+1:	msr	cpsr_f, r1
+	b	BLK_GOTO
+	.global	pjit_blk_gvec
+pjit_blk_gvec:                          @ the target must still be JMP abs.L to the address linked (a SetFunction rewrites the vector, not the call site)
+	mrs	r1, cpsr
+	tst	r0, #1
+	bne	1b                              @ (an odd target: the router raises the address error)
+	ldrh	r2, [r0]
+	sub	r2, r2, #0x4E00
+	teq	r2, #0xF9
+	ldreqh	r2, [r0, #2]
+	ldreqh	r3, [r0, #4]
+	orreq	r2, r3, r2, lsl #16
+	ldreq	r3, [lr, #4]
+	teqeq	r2, r3
+	bne	1b
+	msr	cpsr_f, r1
+	bx	lr
+	.global	pjit_blk_gvec_end
+pjit_blk_gvec_end:                      @ (a fault reading the vector is a fault in block code: the abort handler takes D0 from r4)
+
+@ linking a guarded stub (E=LE, flags parked, r8 = pjit_blk, r10 = the stub | 3, r11 = the target's block): its first word becomes the guard's `bl`, its third the target, and bc_link
+@ aims its second at the block
+blk_link_guarded:
+	bic	r1, r10, #3
+	ldr	r2, [r8, #BLK_GVEC]
+	GET	r0, pjit_blk_gptr
+	GET	r3, pjit_blk_gvec
+	cmp	r2, #0
+	movne	r0, r3
+	sub	r0, r0, r1
+	sub	r0, r0, #8
+	mov	r0, r0, asr #2
+	bic	r0, r0, #0xFF000000
+	orr	r0, r0, #0xEB000000
+	str	r0, [r1]
+	ldr	r0, [r8, #BLK_TARGET]
+	rev	r0, r0
+	str	r0, [r1, #8]
+	mcr	p15, 0, r1, c7, c11, 1          @ DCCMVAU, ICIMVAU: the first word (bc_link makes the second visible and empties the branch predictor)
+	mcr	p15, 0, r1, c7, c5, 1
+	dsb
+	mov	r0, r8
+	add	r1, r1, #4
+	mov	r2, #3
+	add	r3, r11, #4                     @ past the load of D0
+	bl	bc_link
+	b	.Lblk_linked
 
 @ the router found a deliverable level: r8 = the runtime, r9 = the guest PC to resume. E=LE, flags parked, A0-A7 parked.
 pjit_blk_irq:
@@ -493,8 +496,6 @@ pjit_blk_irq:
 	str	r1, [r5, #CPU_IPC]
 	add	r2, r8, #BLK_PARK
 	ldmia	r2, {r6-r13}
-	mov	r1, #0
-	str	r1, [r5, #CPU_IRQ_SITE]         @ (not the loop core)
 	b	pjit_irq_deliver
 
 @ RTS: r0 = the popped return address, sp = A7 after the pop (the key the call used: A7 before its push). The shadow entry holds the guest return address and the host
@@ -510,7 +511,7 @@ pjit_blk_rts:
 	lsr	r1, r1, #5
 	add	pc, pc, r1, lsl #2
 	nop
-	b	pjit_goto
+	b	BLK_GOTO
 	bx	lr
 
 @ Empties blk_fast: every entry becomes {guest key = an odd address (a big-endian 1), block = the slow path}. A zeroed entry would be {0, 0}, and a transfer to GUEST address 0 (a NULL
@@ -523,11 +524,7 @@ pjit_blk_fast_clear:
 	GET	r0, blk_fast
 	add	r1, r0, #(8 << BLK_FAST_BITS)
 	mov	r2, #0x01000000                 @ the key: an odd address, as a big-endian 1
-	.ifdef	PJIT_TIER
 	GET	r3, pjit_goto_slow
-	.else
-	GET	r3, pjit_blk_slow
-	.endif
 	rev	r3, r3
 1:	str	r2, [r0], #4
 	str	r3, [r0], #4
@@ -602,21 +599,6 @@ pjit_bk_unlink:
 	pop	{r4}
 	bx	lr
 
-	.ifndef	PJIT_TIER
-@ the slot design's control cores, still named by the generated tables' (unused here) slot-cache sequences
-	.irp	n, pjit_d_bra, pjit_d_bsr, pjit_d_bsr2p, pjit_d_jsr
-	.global	\n
-\n:
-	bkpt	#3
-	.endr
-
-@ the interpreter's loop core is not here (runtime.s names it for its interrupt delivery in the slot design)
-	.balign	16
-	.global	pjit_d_loop
-pjit_d_loop:
-	.space	16
-
-	.endif
 
 @ pjit_bn (tools/gen/btables.py) holds the natural-polarity forms of CMP / CMPA ($B000-$BFFF, entries 0-4095) and CMPI ($0C00-$0CFF, 4096-4351), the only opcodes
 @ that have one: \rd = the entry of opcode \rop, with HS (carry set) when the opcode has none. Uses the flags (the translator's own).
@@ -696,6 +678,8 @@ p1_loop:
 	orr	r1, r11, r0, lsl #16
 	str	r1, [r7], #4
 	add	r4, r4, r0
+	cmp	r3, #1
+	bleq	p1_pred                         @ (a plain instruction: the end of what a Bcc in front skips?)
 	mov	r1, #2                          @ (endkind if this was a terminator)
 	cmp	r3, #6                          @ JMP
 	beq	p1_end
@@ -743,16 +727,20 @@ p1_bcc:
 	add	r2, r2, r0                      @ the target
 	tst	r2, #1
 	bne	p1_loop
-	GET	r3, pjit_bfr
+	GET	r3, pjit_bfr                    @ a bit per opcode, eight to a byte
 	ldrh	r1, [r2]
 	rev16	r1, r1
-	ldrb	r1, [r3, r1]                    @ does the instruction at the target read N Z V C?
-	cmp	r1, #0
+	ldrb	r0, [r3, r1, lsr #3]
+	and	r1, r1, #7
+	lsr	r0, r0, r1
+	tst	r0, #1                          @ does the instruction at the target read N Z V C?
 	bne	p1_loop
 	ldrh	r1, [r4]
 	rev16	r1, r1
-	ldrb	r1, [r3, r1]                    @ ... and the one after the branch?
-	cmp	r1, #0
+	ldrb	r0, [r3, r1, lsr #3]
+	and	r1, r1, #7
+	lsr	r0, r0, r1
+	tst	r0, #1                          @ ... and the one after the branch?
 	bne	p1_loop
 	ldr	r0, [r7, #-8]
 	orr	r0, r0, #0x04000000
@@ -768,6 +756,73 @@ p1_bcc:
 p1_stop:
 	mov	r1, #1
 	b	p1_end
+
+@ Predication (pass 1). A plain instruction that ends where a Bcc one or two instructions in front of it goes (with only plain instructions between) is
+@ marked: the Bcc's item gets bit 28, the skipped items bit 27, the last of them bit 29 too. Pass 3 emits them as usual and then, if their ARM words allow it
+@ (blk_pred), runs them under the Bcc's inverse condition and drops the branch. r7 = past this item, r4 = the address after it. Keeps r3-r11.
+p1_pred:
+	push	{r3, r11, lr}
+	ldr	r2, [r7, #-4]
+	ubfx	r2, r2, #16, #8
+	sub	r11, r4, r2                     @ this instruction's address
+	sub	r0, r7, #8                      @ the item in front of it
+	add	r12, r8, #BLK_ITEMS
+	cmp	r0, r12
+	blo	9f
+	ldr	r1, [r0]
+	tst	r1, #0x08000000                 @ (skipped by another Bcc already)
+	bne	9f
+	ubfx	r3, r1, #16, #8
+	sub	r11, r11, r3                    @ its address
+	bl	p1_isbcc
+	beq	1f                              @ a Bcc over this one instruction
+	uxth	r3, r1                          @ else: a plain instruction, with a Bcc over both in front of it?
+	GET	r12, pjit_bt
+	add	r12, r12, r3, lsl #3
+	ldr	r12, [r12, #4]
+	lsr	r12, r12, #29
+	cmp	r12, #1
+	bne	9f
+	sub	r0, r0, #4
+	add	r12, r8, #BLK_ITEMS
+	cmp	r0, r12
+	blo	9f
+	ldr	r1, [r0]
+	ubfx	r3, r1, #16, #8
+	sub	r11, r11, r3
+	bl	p1_isbcc
+	bne	9f
+	ldr	r1, [r0, #4]
+	orr	r1, r1, #0x08000000
+	str	r1, [r0, #4]
+1:	ldr	r1, [r0]
+	orr	r1, r1, #0x10000000
+	str	r1, [r0]
+	ldr	r1, [r7, #-4]
+	orr	r1, r1, #0x28000000
+	str	r1, [r7, #-4]
+9:	pop	{r3, r11, pc}
+
+@ r1 = an item, r11 = its guest address: Z set when it is a Bcc (not BRA or BSR; not HI or LS, which take two ARM branches) whose target is r4. Clobbers r3, r12.
+p1_isbcc:
+	and	r3, r1, #0xF000
+	cmp	r3, #0x6000
+	bxne	lr
+	ubfx	r3, r1, #8, #4
+	cmp	r3, #4
+	bhs	1f
+	movs	r3, #1                          @ (Z clear)
+	bx	lr
+1:	sxtb	r3, r1                          @ the byte displacement ...
+	cmp	r3, #0
+	bne	2f
+	ldrh	r3, [r11, #2]                   @ ... or the word after the opcode
+	rev16	r3, r3
+	sxth	r3, r3
+2:	add	r3, r3, r11
+	add	r3, r3, #2
+	cmp	r3, r4
+	bx	lr
 p1_fall:
 	mov	r1, #0
 p1_end:
@@ -785,7 +840,6 @@ p1_end:
 	beq	blk_fatal
 	mov	r9, r0
 
-	.if	PJIT_BLK_LIVE
 @ ---- pass 2: liveness, backward ----
 	mov	r3, #3
 p2_loop:
@@ -815,11 +869,12 @@ p2_ctl:
 	b	p2_loop
 p2_done:
 	PMARK	2
-	.endif
 
 @ ---- pass 3: emit ----
 	mov	r4, r10
 	mov	r6, r9
+	CONST	r0, D0_LDR                      @ the entry from the router (blk_d0pass)
+	str	r0, [r6], #4
 	mov	r0, #0
 	str	r0, [r8, #BLK_NSTUB]
 	str	r0, [r8, #BLK_NSITE]
@@ -830,7 +885,13 @@ p2_done:
 	str	r0, [r8, #BLK_SCHSTART]
 p3_loop:
 	PMARK	13
-	ldr	r0, [r8, #BLK_ITEM_END]
+	ldr	r0, [r8, #BLK_PRED]
+	cmp	r0, #0
+	beq	1f
+	ldr	r0, [r7, #-4]
+	tst	r0, #0x20000000                 @ the last instruction a predicated Bcc skips has been emitted
+	blne	blk_pred
+1:	ldr	r0, [r8, #BLK_ITEM_END]
 	cmp	r7, r0
 	bhs	p3_end
 	ldr	r12, [r7], #4
@@ -843,11 +904,9 @@ p3_loop:
 	lsr	r0, r2, #29                     @ the kind
 	cmp	r0, #1
 	beq	4f
-	.if	PJIT_BLK_SCHED
 	push	{r1, r2, r3, r11, r12}
 	bl	blk_sflush
 	pop	{r1, r2, r3, r11, r12}
-	.endif
 	mov	r0, #0                          @ a control item: forwarding knows nothing after it
 	str	r0, [r8, #BLK_MIRROR]
 	b	3f
@@ -860,7 +919,6 @@ p3_loop:
 p3_notnat:
 	GET	r0, pjit_bv
 	ldr	r0, [r0, r11, lsl #2]
-	.if	PJIT_BLK_SCHED
 	tst	r0, #0xC0000000                 @ an instruction the scheduler does not reorder (a branch, a call, an exception): the run of plain ones before it is scheduled
 	beq	p3_sch1                         @ now, and forwarding forgets r0-r3 (the scheduler renames them, so nothing may rely on what they hold)
 	push	{r0-r3, r12}
@@ -871,32 +929,29 @@ p3_notnat:
 	b	p3_sch2
 p3_sch1:
 	push	{r1}
+	ldr	r1, [r7, #-4]
+	tst	r1, #0x08000000                 @ an instruction a predicated Bcc skips is not scheduled: its words may run under a condition
+	bne	1f
 	ldr	r1, [r8, #BLK_SCHSTART]
 	cmp	r1, #0
 	streq	r6, [r8, #BLK_SCHSTART]
-	pop	{r1}
+1:	pop	{r1}
 p3_sch2:
-	.endif
 	tst	r0, #0x80000000                 @ an instruction that can raise an exception from inside its sequence (an svc, the DIV helpers): the exception entry
-	beq	5f                              @ takes the guest PC from r4, which no generated sequence touches
+	beq	5f                              @ takes the guest PC from cpu->ipc and D0 from cpu_t
 	push	{r0-r3}
 	add	r0, r4, r12                     @ the address after the instruction
-	.ifdef	PJIT_PIN_D0
 	mov	r1, #0                          @ (r4 is D0: the PC goes through r0, which is scratch between instructions; forwarding forgets r0-r3)
 	bl	blk_loadc
-	CONST	r0, (0xE5050000 | ((-CPU_IPC) & 0xFFF))     @ str r0, [r5, #CPU_IPC]: the exception entry reads the PC from cpu->ipc
+	CONST	r0, (0xE5050000 | ((-CPU_IPC) & 0xFFF))     @ str r0, [r5, #CPU_IPC]
+	str	r0, [r6], #4
 	mov	r1, #0
 	str	r1, [r8, #BLK_MIRROR]
-	.else
-	mov	r1, #4
-	bl	blk_loadc
-	CONST	r0, (0xE5054000 | ((-CPU_IPC) & 0xFFF))     @ str r4, [r5, #CPU_IPC]: the exception entry reads the PC from cpu->ipc
-	.endif
+	CONST	r0, D0_STR
 	str	r0, [r6], #4
 	pop	{r0-r3}
 5:	and	r12, r0, #0x30000000            @ the leader's offset-folding mask (the variants' are looked up below)
 	str	r12, [r8, #BLK_FOLDMASK]
-	.if	PJIT_BLK_LIVE
 	tst	r3, #4
 	bne	3f                              @ (a natural-polarity compare: its own sequence, whatever is live after it)
 	cmp	r3, #3
@@ -917,7 +972,6 @@ p3_sch2:
 	add	r1, r1, r0, lsl #3
 	add	r1, r1, r3, lsl #3
 	ldmia	r1, {r1, r2}
-	.endif
 3:	lsr	r12, r2, #29
 	add	pc, pc, r12, lsl #2
 	nop
@@ -930,9 +984,7 @@ p3_sch2:
 	b	k_jmp
 	b	k_rts
 p3_end:
-	.if	PJIT_BLK_SCHED
 	bl	blk_sflush
-	.endif
 	PMARK	3
 	ldr	r0, [r8, #BLK_ENDKIND]
 	cmp	r0, #1
@@ -940,7 +992,6 @@ p3_end:
 	b	k_fall
 
 @ ---- the scheduler: the plain instructions emitted since BLK_SCHSTART (r6 = the write cursor) are reordered in place ----
-	.if	PJIT_BLK_SCHED
 	.if	PJIT_BLK_SCHED_LOG
 	.global	blk_schedlog
 	.bss
@@ -1003,7 +1054,6 @@ blk_sflush:                             @ clobbers r0-r3, r12
 	addne	r1, r1, #1
 	strne	r1, [r8, #BLK_N_SCHO]
 	pop	{r1, pc}
-	.endif
 
 @ ---- an instruction the interpreter takes: the block ends in front of it with an interpret-one stub ----
 k_stop:
@@ -1039,7 +1089,6 @@ k_plain_x:
 	add	r0, r5, #ARENA_EXT
 	ldrb	r3, [r0, r11]                   @ the extension class: source << 4 | destination
 	mov	r12, #0                         @ the operand register (1 / 2) whose prefix folds into the leader, or 0
-	.if	PJIT_BLK_FOLD
 	ldr	r0, [r8, #BLK_FOLDMASK]
 	cmp	r0, #0                          @ the leader is a [Rn, r1 / r2] load / store whose offset register nothing reads afterwards
 	beq	1f
@@ -1050,7 +1099,6 @@ k_plain_x:
 	cmp	r12, #0
 	strne	r0, [sp]                        @ the folded leader replaces the leader
 1:
-	.endif
 	PMARK	9
 	add	r11, r4, #2                     @ r11 = the first extension word
 	push	{r3, r12}                       @ [sp] the class byte, [sp + 4] the folded register
@@ -1090,6 +1138,9 @@ k_plain_x:
 
 @ ---- Bcc / BRA ----
 k_bcc:
+	ldr	r1, [r7, #-4]
+	tst	r1, #0x10000000                 @ a Bcc over one or two plain instructions (p1_pred): its branch word goes here
+	strne	r6, [r8, #BLK_PRED]
 	bl	blk_bdisp                       @ r0 = the target, r4 advanced past the instruction
 	ubfx	r3, r11, #8, #4                 @ the condition
 	cmp	r3, #0
@@ -1245,64 +1296,35 @@ j_dyn:                                  @ dynamic: the prefix, then the generato
 	mov	r0, r4
 	mov	r1, #3
 	bl	blk_loadc
-	.if	PJIT_BLK_INLINE_GOTO
-	GET	r0, blk_dtpl_b2                 @ (the fast-table lookup inline, so this site's own `blx r3` is what the branch predictor sees: the continuation is further on)
-	mov	r1, #5
-	bl	blk_copyw
-	GET	r0, blk_gototpl
-	mov	r1, #11
-	bl	blk_copyw
-	GET	r0, pjit_blk_slow
-	mov	r1, #0xEA000000
-	bl	blk_emit_br
-	CONST	r0, 0xE12FFF33                  @ blx r3
-	str	r0, [r6], #4
-	b	p3_loop
-	.else
 	GET	r0, blk_dtpl_b
 	mov	r1, #5
 	bl	blk_copyw
-	GET	r0, pjit_goto
-	mov	r1, #0xEB000000
-	bl	blk_emit_br
+	mov	r0, #0
+	mov	r1, #4                          @ the call through a guarded stub
+	bl	blk_stub
+	mov	r0, #0xEB000000
+	bl	blk_br_stub
 	b	p3_loop
-	.endif
 1:
-	.if	PJIT_BLK_INLINE_GOTO
-	GET	r0, blk_gototpl
-	mov	r1, #11
-	bl	blk_copyw
-	GET	r0, pjit_blk_slow
-	mov	r1, #0xEA000000
-	bl	blk_emit_br
-	CONST	r0, 0xE12FFF13                  @ bx r3
-	str	r0, [r6], #4
+	mov	r0, #0
+	mov	r1, #4                          @ the jump through a guarded stub
+	bl	blk_stub
+	mov	r0, #0xEA000000
+	bl	blk_br_stub
 	b	blk_finish
-	.else
-	GET	r0, pjit_goto
-	mov	r1, #0xEA000000
-	bl	blk_emit_br
-	b	blk_finish
-	.endif
 
 k_rts:
 	add	r4, r4, #2
 	CONST	r0, 0xE49D0004                  @ ldr r0, [sp], #4
 	str	r0, [r6], #4
-	.if	PJIT_BLK_INLINE_RTS
 	GET	r0, blk_rtstpl                  @ the shadow check inline (a shared `bx lr` predicts worse than one per site)
 	mov	r1, #9
 	bl	blk_copyw
-	GET	r0, pjit_goto
+	GET	r0, BLK_GOTO
 	mov	r1, #0xEA000000
 	bl	blk_emit_br
 	CONST	r0, 0xE12FFF1E                  @ bx lr
 	str	r0, [r6], #4
-	.else
-	GET	r0, pjit_blk_rts
-	mov	r1, #0xEA000000
-	bl	blk_emit_br
-	.endif
 	b	blk_finish
 
 @ ---- the end of a block: the stubs, the patching of the branches that go to them, commit, flush ----
@@ -1339,6 +1361,8 @@ f_stub:
 	str	r6, [r0, r4, lsl #2]
 	cmp	r1, #2
 	beq	f_call
+	cmp	r1, #4
+	beq	f_guard
 	CONST	r0, 0xE1A0E00F                  @ mov lr, pc
 	str	r0, [r6], #4
 	mov	r12, r1                         @ the kind: 0 jump, 1 interpret-one, 3 backward jump
@@ -1379,6 +1403,15 @@ f_call:                                 @ movw r0, #lo ; movt r0, #hi ; bl pjit_
 	add	r0, r8, #BLK_STUB_SITE
 	ldr	r0, [r0, r4, lsl #2]
 	str	r0, [r6], #4                    @ the fourth word: the site
+	b	f_next
+f_guard:                                @ nop ; bl pjit_blk_gcall_exit ; the target (linking fills it in)
+	CONST	r0, 0xE1A00000                  @ mov r0, r0
+	str	r0, [r6], #4
+	GET	r0, pjit_blk_gcall_exit
+	mov	r1, #0xEB000000
+	bl	blk_emit_br
+	mov	r0, #0x01000000                 @ (an odd guest address, big-endian: nothing matches it)
+	str	r0, [r6], #4
 f_next:
 	add	r4, r4, #1
 	cmp	r4, r11
@@ -1481,7 +1514,6 @@ blk_prefix_skip:
 	add	r11, r11, r0, lsl #1
 	bx	lr
 
-	.if	PJIT_BLK_FOLD
 @ Offset folding. r0 = the opcode's pjit_bv word (bits 29:28: which of r1 / r2 is the leader's dead offset register), r1 = the leader, r3 = the extension class byte, r4 = the
 @ instruction's address. -> r12 = the register folded (1 / 2) and r0 = the leader with an immediate offset in place of that register; or r12 = 0 (the operand is not a
 @ constant, or the displacement does not fit). The prefix of that operand then is not emitted at all (blockasm.constfold's `off` rule).
@@ -1565,7 +1597,6 @@ blk_foldcheck:
 	b	9f
 8:	mov	r12, #0                         @ does not fit
 9:	pop	{r7, r9, pc}
-	.endif
 
 @ the stub table: r0 = the guest target, r1 = the kind -> r2 = the stub's index
 blk_stub:
@@ -1577,6 +1608,234 @@ blk_stub:
 	add	r3, r2, #1
 	str	r3, [r8, #BLK_NSTUB]
 	bx	lr
+
+@ Predication (pass 3): the words of the instructions a Bcc skips were emitted after its branch word, unscheduled. If every one of them can run under a
+@ condition (an ARM instruction of condition AL, no branch, no write to pc, no pc-relative operand, no MSR, coprocessor or svc), each gets the inverse of the
+@ branch's condition and the run moves one word up over the branch, whose stub and site (the last ones recorded: the skipped instructions are plain and have
+@ none) are dropped. A word that is not run leaves the flags as they were, which is what a skipped 68000 instruction does. The condition must hold through the
+@ whole run, so at most one word may set N Z C V, and it goes last: it is last already, or it leaves its registers as they were (`adds rd, rd, #0` for a MOVE's
+@ N and Z, `movs rd, rd`, tst / teq / cmp / cmn) and no word after it writes a register it reads. Otherwise the code stays as emitted. Forwarding forgets r0-r3
+@ either way. Clobbers r0-r3, r12; r6 = the output.
+	.equ	PR_F, 0                         @ (locals on the translator's stack) the flag-setting word's address, 0 none
+	.equ	PR_M, 4                         @ the registers it reads, a bit each
+blk_pred:
+	push	{r4, r9, r10, lr}
+	sub	sp, sp, #8
+	mov	r1, #0
+	str	r1, [sp, #PR_F]
+	ldr	r0, [r8, #BLK_PRED]             @ the branch word
+	str	r1, [r8, #BLK_PRED]
+	str	r1, [r8, #BLK_MIRROR]
+	add	r1, r0, #4                      @ the first skipped word
+	cmp	r1, r6
+	bhs	80f
+1:	ldr	r2, [r1]
+	lsr	r3, r2, #28
+	cmp	r3, #0xE
+	bne	80f                             @ (already conditional, or the unconditional space: pld, setend ...)
+	ubfx	r3, r2, #25, #3                 @ the class
+	ubfx	r9, r2, #16, #4                 @ Rn
+	ubfx	r10, r2, #12, #4                @ Rd / Rt
+	mov	r4, #1
+	mov	lr, #0                          @ lr = the registers this word writes, a bit each
+	cmp	r3, #5
+	bhs	80f                             @ b / bl, coprocessor, svc
+	cmp	r3, #4
+	bne	2f
+	cmp	r9, #15                         @ ldm / stm: pc as the base, or pc loaded
+	beq	80f
+	and	r12, r2, #0x00108000
+	cmp	r12, #0x00108000
+	beq	80f
+	tst	r2, #0x00100000
+	uxthne	lr, r2                          @ (ldm: the list)
+	tst	r2, #0x00200000
+	orrne	lr, lr, r4, lsl r9              @ (writeback)
+	b	40f
+2:	cmp	r3, #3
+	bne	3f
+	tst	r2, #0x10                       @ media (rev, uxt / sxt, ubfx / bfi, usub8 / sel ...): no pc, no N Z C V; writes Rd
+	orrne	lr, lr, r4, lsl r10
+	bne	40f
+3:	cmp	r3, #2
+	blo	7f
+11:	cmp	r9, #15                         @ ldr / str (and ldrh / strh ...): pc-relative, or a load into pc
+	beq	80f
+	tst	r2, #0x00100000
+	beq	12f
+	cmp	r10, #15
+	beq	80f
+	orr	lr, lr, r4, lsl r10
+12:	tst	r2, #0x01000000                 @ (post-indexed, or pre-indexed with writeback: the base is written)
+	beq	13f
+	tst	r2, #0x00200000
+	beq	40f
+13:	orr	lr, lr, r4, lsl r9
+	b	40f
+7:	cmp	r3, #0                          @ data processing, multiply, misc (class 0 / 1)
+	bne	8f
+	and	r12, r2, #0x90
+	cmp	r12, #0x90
+	beq	9f                              @ (bits 7 and 4 first: a halfword store can look like misc)
+8:	and	r12, r2, #0x01900000
+	cmp	r12, #0x01000000
+	bne	5f
+	orr	lr, lr, r4, lsl r10             @ misc: only clz and mrs, which write Rd
+	movw	r12, #0x0FF0
+	movt	r12, #0x0FFF
+	and	r12, r2, r12
+	movw	r9, #0x0F10
+	movt	r9, #0x016F
+	cmp	r12, r9
+	beq	40f
+	movw	r12, #0x0FFF
+	movt	r12, #0x0FBF
+	and	r12, r2, r12
+	movw	r9, #0x0000
+	movt	r9, #0x010F
+	cmp	r12, r9
+	beq	40f
+	b	80f
+9:	tst	r2, #0x60                       @ bits 7 and 4: a multiply (6:5 = 00) or an extra load / store (ldrh, strh, ldrsb ...)
+	bne	11b
+	cmp	r9, #15                         @ multiply: Rd is the Rn field (and RdLo the Rd field of a long one)
+	beq	80f
+	orr	lr, lr, r4, lsl r9
+	tst	r2, #0x00800000
+	orrne	lr, lr, r4, lsl r10
+	tst	r2, #0x00100000
+	bne	60f
+	b	40f
+5:	cmp	r9, #15                         @ data processing: a pc operand ...
+	beq	80f
+	ubfx	r12, r2, #21, #4
+	sub	r12, r12, #8
+	cmp	r12, #3
+	bls	60f                             @ (tst / teq / cmp / cmn: no destination; they always set the flags)
+	cmp	r10, #15                        @ ... or a write to pc
+	beq	80f
+	orr	lr, lr, r4, lsl r10
+	tst	r2, #0x00100000                 @ S
+	beq	40f
+60:	ldr	r12, [sp, #PR_F]                @ a word that sets N Z C V: the only one
+	cmp	r12, #0
+	bne	80f
+	str	r1, [sp, #PR_F]
+	add	r12, r1, #4
+	cmp	r12, r6
+	beq	41f                             @ the last word: nothing else to know
+	ubfx	r12, r2, #21, #4                @ not the last: it must leave its registers as they were
+	cmp	r12, #8
+	blo	61f
+	cmp	r12, #11
+	bhi	61f
+	lsl	r12, r4, r9                     @ tst / teq / cmp / cmn: reads Rn, and Rm unless the operand is an immediate
+	tst	r2, #0x02000000
+	bne	62f
+	tst	r2, #0x10
+	bne	80f                             @ (a register-shifted operand: not worth it)
+	and	lr, r2, #15
+	orr	r12, r12, r4, lsl lr
+	mov	lr, #0
+	b	62f
+61:	movw	r12, #0x0000                    @ adds / subs rd, rd, #0
+	movt	r12, #0x0FF0
+	and	r12, r2, r12
+	movw	lr, #0x0000
+	movt	lr, #0x0290
+	cmp	r12, lr
+	movwne	lr, #0x0000
+	movtne	lr, #0x0250
+	cmpne	r12, lr
+	bne	63f
+	tst	r2, #0xFF
+	tsteq	r2, #0xF00
+	bne	80f
+	cmp	r9, r10
+	bne	80f
+	lsl	r12, r4, r10
+	mov	lr, #0
+	b	62f
+63:	movw	r12, #0x0FF0                    @ movs rd, rd (register, no shift)
+	movt	r12, #0x0FFF
+	and	r12, r2, r12
+	movw	lr, #0x0000
+	movt	lr, #0x01B0
+	cmp	r12, lr
+	bne	80f
+	and	r12, r2, #15
+	cmp	r12, r10
+	bne	80f
+	lsl	r12, r4, r10
+	mov	lr, #0
+62:	str	r12, [sp, #PR_M]
+	b	41f
+40:	ldr	r12, [sp, #PR_F]                @ a word after the flag-setting one must not write what it reads, nor read the flags (it will run before it)
+	cmp	r12, #0
+	beq	41f
+	ldr	r12, [sp, #PR_M]
+	tst	lr, r12
+	bne	80f
+	ubfx	r12, r2, #25, #3
+	cmp	r12, #1
+	bhi	41f                             @ (only class 0 / 1 reads them: adc / sbc / rsc, rrx, mrs)
+	ubfx	r12, r2, #21, #4
+	sub	r12, r12, #5
+	cmp	r12, #2
+	bls	80f                             @ adc / sbc / rsc (and, taken for them, some extra loads / stores)
+	movw	r12, #0x0FFF
+	movt	r12, #0x0FBF
+	and	r12, r2, r12
+	movw	lr, #0x0000
+	movt	lr, #0x010F
+	cmp	r12, lr
+	beq	80f                             @ mrs
+	tst	r2, #0x02000000
+	bne	41f
+	and	r12, r2, #0xFF0
+	cmp	r12, #0x060                     @ rrx: ROR #0, no register shift
+	beq	80f
+41:	add	r1, r1, #4
+	cmp	r1, r6
+	blo	1b
+	ldr	r2, [r0]                        @ every word can: the inverse condition, one word up, the flag-setting one last
+	and	r2, r2, #0xF0000000
+	eor	r2, r2, #0x10000000
+	ldr	r9, [sp, #PR_F]
+	mov	r10, r0
+	add	r1, r0, #4
+70:	ldr	r3, [r1]
+	cmp	r1, r9
+	beq	71f
+	bic	r3, r3, #0xF0000000
+	orr	r3, r3, r2
+	str	r3, [r10], #4
+71:	add	r1, r1, #4
+	cmp	r1, r6
+	blo	70b
+	cmp	r9, #0
+	beq	72f
+	ldr	r3, [r9]
+	bic	r3, r3, #0xF0000000
+	orr	r3, r3, r2
+	str	r3, [r10], #4
+72:	sub	r6, r6, #4
+	ldr	r1, [r8, #BLK_NSTUB]
+	sub	r1, r1, #1
+	str	r1, [r8, #BLK_NSTUB]
+	ldr	r1, [r8, #BLK_NSITE]
+	sub	r1, r1, #1
+	str	r1, [r8, #BLK_NSITE]
+	ldr	r1, [r8, #BLK_N_PRED]
+	add	r1, r1, #1
+	str	r1, [r8, #BLK_N_PRED]
+	add	sp, sp, #8
+	pop	{r4, r9, r10, pc}
+80:	ldr	r1, [r8, #BLK_N_PRED_NO]
+	add	r1, r1, #1
+	str	r1, [r8, #BLK_N_PRED_NO]
+	add	sp, sp, #8
+	pop	{r4, r9, r10, pc}
 
 @ emit a branch word r0 (condition and opcode bits, offset zero) that will go to stub r2
 blk_br_stub:
@@ -1675,6 +1934,17 @@ blk_static:
 	mov	r3, #4
 	bx	lr
 
+@ ---- D0 in r4 inside a block ------------------------------------------------------------------------------------------------------------------------
+@ Block code keeps D0 in r4: the block tables are the generator's sequences for D0 in r4 (mk/gen.mk), while the slots and the interpreter keep it in
+@ cpu_t. A block's first word loads it: the router enters there, while a link from another block (or from the block itself: a loop) enters one word later,
+@ with r4 already D0. Every way out of block code stores it back: the stub trampolines (pjit_blk_exit ...), pjit_blk_goto (the router jumps of a dynamic JMP / JSR
+@ and of an RTS that missed), and a word in front of a sequence that may raise an exception. A data abort inside a block stores the frame's r4 (the platform).
+	.if	(CPU_D0 >= 0) || (CPU_D0 < -4095)
+	.error	"blk.s: D0's slot is not a negative 12-bit offset from r5"
+	.endif
+	.equ	D0_LDR, 0xE5154000 | (-CPU_D0)  @ ldr r4, [r5, #CPU_D0]
+	.equ	D0_STR, 0xE5054000 | (-CPU_D0)  @ str r4, [r5, #CPU_D0]
+
 @ ---- load forwarding (tools/gen/fwd.py) -------------------------------------------------------------------------------------------------------------
 @ The D registers live in memory, so each instruction loads its sources and stores its result. blk->mirror says which of r0-r3 still holds which D register slot (a byte
 @ per register: n << 4 | kind; kind 1 w, 2 h, 3 sh, 4 b, 5 sb, 6 l16, 7 l8); a load of a slot some register mirrors becomes a register move or an extend, or disappears.
@@ -1735,8 +2005,7 @@ blk_mdrop_mask:                         @ r0 = a mask of registers (bits 3:0): f
 @ a load or store of a D register slot at r5 + imm?  r0 = the word -> r1 = n | part << 3 | load << 6 | cond << 7 | rt << 8, or -1. Clobbers r2, r3, r12.
 blk_slot:
 	push	{r4}
-	.ifdef	PJIT_PIN_D0
-	@ the pinned D0 (r4) as a slot: `mov rd, r4` / `uxt* sxt* rd, r4` are loads of D0, `mov r4, rs` / `bfi r4, rs, #0, #8|16` are stores (tools/gen/fwd.py slot_pinned)
+	@ D0 (r4 in block code) as a slot: `mov rd, r4` / `uxt* sxt* rd, r4` are loads of D0, `mov r4, rs` / `bfi r4, rs, #0, #8|16` are stores (tools/gen/fwd.py slot_r4)
 	CONST	r3, 0x0FFF0FF0
 	and	r2, r0, r3
 	CONST	r12, 0x01A00000                 @ mov rd, rm
@@ -1800,7 +2069,6 @@ s_pdone:                                @ r1 = n(0) | part << 3 | load << 6, r3 
 	pop	{r4}
 	bx	lr
 s_pno:
-	.endif
 	ubfx	r2, r0, #16, #4
 	cmp	r2, #5
 	bne	s_no
@@ -2012,8 +2280,7 @@ fw_store:
 	b	fw_after
 fw_other:                               @ not a slot: a write to r0-r3 forgets what it mirrored
 	str	r4, [r6], #4
-	.ifdef	PJIT_PIN_D0
-	ubfx	r0, r4, #12, #4                 @ a leader that may write the pinned D0 (r4 as Rd or Rn: more than needed is harmless): its mirrors go
+	ubfx	r0, r4, #12, #4                 @ a leader that may write D0 (r4 as Rd or Rn: more than needed is harmless): its mirrors go
 	ubfx	r1, r4, #16, #4
 	cmp	r0, #4
 	cmpne	r1, #4
@@ -2021,7 +2288,6 @@ fw_other:                               @ not a slot: a write to r0-r3 forgets w
 	mov	r0, #0
 	bl	blk_mdrop_n
 11:
-	.endif
 	and	r0, r5, #0xF
 	bl	blk_mdrop_mask
 	b	fw_done
@@ -2030,14 +2296,9 @@ fw_emit:
 fw_done:
 	pop	{r4, r5, pc}
 
-@ a plain instruction's leader and body, through the load forwarder (or, with PJIT_BLK_FWD=0, copied as they are). r1 = the leader (0: none), r2 = the descriptor.
+@ a plain instruction's leader and body, through the load forwarder. r1 = the leader (0: none), r2 = the descriptor.
 @ Keeps r4-r11; clobbers r0-r3, r12.
 blk_emit_plain:
-	.if	!PJIT_BLK_FWD
-	cmp	r1, #0
-	strne	r1, [r6], #4
-	b	blk_body
-	.else
 	push	{r4, r5, r7, lr}
 	ubfx	r4, r2, #23, #6                 @ the body's length
 	ubfx	r3, r2, #0, #18
@@ -2070,15 +2331,13 @@ blk_emit_plain:
 	tst	r1, #0x50                       @ a barrier or a slot access: the long way
 	bne	6f
 	str	r0, [r6], #4                    @ an ordinary word; what it writes of r0-r3 is not mirrored
-	.ifdef	PJIT_PIN_D0
-	tst	r1, #0x20000000                 @ it writes the pinned D0 (r4) other than as a store the map knows: the mirrors of D0 are stale
+	tst	r1, #0x20000000                 @ it writes D0 (r4) other than as a store the map knows: the mirrors of D0 are stale
 	beq	10f
 	push	{r1}
 	mov	r0, #0
 	bl	blk_mdrop_n
 	pop	{r1}
 10:
-	.endif
 	ands	r2, r1, #0xF
 	beq	7f
 	GET	r3, blk_mmask
@@ -2114,7 +2373,6 @@ blk_emit_plain:
 7:	subs	r4, r4, #1
 	bne	5b
 9:	pop	{r4, r5, r7, pc}
-	.endif
 
 @ the AND masks that forget the mirrors of the registers r0-r3 in a 4-bit mask
 blk_mmask:
@@ -2153,6 +2411,7 @@ blk_body:
 	bl	blk_emit_br
 	pop	{r2, r3}
 	b	3b
+
 
 @ the smallest rotation field (12 bits) that makes r0 an ARM immediate: -> r2 (-1 if none). Clobbers r3, r12.
 blk_rotimm:
@@ -2347,12 +2606,8 @@ blk_ccn:
 blk_xtab:
 	.irp	rd, 1, 2
 	.irp	xr, 0, 1, 2, 3, 4, 5, 6, 7
-	.ifdef	PJIT_PIN_D0
 	.if	\xr == 0
-	sxth	r\rd, r4                        @ the pinned D0
-	.else
-	ldrsh	r\rd, [r5, #(CPU_D0 + 4 * \xr + 2)]
-	.endif
+	sxth	r\rd, r4                        @ D0
 	.else
 	ldrsh	r\rd, [r5, #(CPU_D0 + 4 * \xr + 2)]
 	.endif
@@ -2360,12 +2615,8 @@ blk_xtab:
 	.endr
 	.irp	rd, 1, 2
 	.irp	xr, 0, 1, 2, 3, 4, 5, 6, 7
-	.ifdef	PJIT_PIN_D0
 	.if	\xr == 0
 	mov	r\rd, r4
-	.else
-	ldr	r\rd, [r5, #(CPU_D0 + 4 * \xr)]
-	.endif
 	.else
 	ldr	r\rd, [r5, #(CPU_D0 + 4 * \xr)]
 	.endif
@@ -2378,16 +2629,10 @@ blk_xtab:
 
 @ DBcc's counter: DBcc Dn without touching the flags -- ldrsh / sub / strh the low word, then `clz` tells whether it reached -1 and `add pc` skips the branch
 	.macro	DBTPL n
-	.ifdef	PJIT_PIN_D0
 	.if	\n == 0
-	sxth	r0, r4                          @ the pinned D0
+	sxth	r0, r4                          @ D0
 	sub	r0, r0, #1
 	bfi	r4, r0, #0, #16
-	.else
-	ldrsh	r0, [r5, #(CPU_D0 + 4 * \n + 2)]
-	sub	r0, r0, #1
-	strh	r0, [r5, #(CPU_D0 + 4 * \n + 2)]
-	.endif
 	.else
 	ldrsh	r0, [r5, #(CPU_D0 + 4 * \n + 2)]
 	sub	r0, r0, #1
@@ -2400,20 +2645,6 @@ blk_xtab:
 	nop
 	.endm
 @ the call sequences (copied into blocks): the shadow key is A7 before the push; the host continuation is the word after the `bl`
-	.if	PJIT_BLK_INLINE_GOTO
-blk_gototpl:                            @ r0 = the guest target; the hit is `bx r3` / `blx r3`, the miss branch (to pjit_blk_slow) follows the template
-	movw	r1, #:lower16:blk_fast
-	movt	r1, #:upper16:blk_fast
-	ubfx	r2, r0, #1, #BLK_FAST_BITS
-	add	r1, r1, r2, lsl #3
-	ldr	r2, [r1]
-	ldr	r3, [r1, #4]
-	eor	r2, r2, r0
-	clz	r2, r2
-	lsr	r2, r2, #5
-	add	pc, pc, r2, lsl #2
-	nop
-	.endif
 blk_rtstpl:
 	and	r2, sp, #0x3FC
 	add	r3, r5, r2, lsl #1
@@ -2440,14 +2671,6 @@ blk_dtpl_b:                             @ (the dynamic call: the return address 
 	str	r3, [r2, #CPU_SHADOW]
 	add	r1, pc, #4
 	str	r1, [r2, #(CPU_SHADOW + 4)]
-	.if	PJIT_BLK_INLINE_GOTO
-blk_dtpl_b2:
-	str	r3, [sp, #-4]!
-	add	r2, r5, r2, lsl #1
-	str	r3, [r2, #CPU_SHADOW]
-	add	r1, pc, #52                     @ the word after the inline `blx r3`: this word's pc + 8 + 52 (the rest of the 5-word sequence, 11 template words, `b slow`, `blx`)
-	str	r1, [r2, #(CPU_SHADOW + 4)]
-	.endif
 blk_dbtpl:
 	.irp	n, 0, 1, 2, 3, 4, 5, 6, 7
 	DBTPL	\n

@@ -76,7 +76,7 @@ class XopsMixin:
             ]
             + core
             + [dp("tst", 0, 3, ("reg", 3), cond="eq"), str_(2, 1, 0)]
-            + self.save_x(True)
+            + self.save_x()
             + [bx("lr")]
         )
         return Seq(lead + routine, split=len(lead))
@@ -127,7 +127,7 @@ class XopsMixin:
             + core
             + self._x_back(2, shl)
             + [ldr(1, 5, self.SCRATCH), st(2, 1, 0)]
-            + self.save_x(True)
+            + self.save_x()
             + [bx("lr")]
         )
         return Seq(lead + routine, split=3)
@@ -159,7 +159,7 @@ class XopsMixin:
             dEA |= 0x20
         width = 8 << ((opcode >> 6) & 3)
         shl = 32 - width if width < 32 else 0
-        # the pinned D0 as the destination has no address for the shared routine
+        # D0 in r4 as the destination has no address for the shared routine
         d0dest = self.pin and not opcode & 8 and ((opcode >> 9) & 7) == 0
         if width == 32 and not d0dest:
             return self._xop_long(opcode, op)
@@ -194,7 +194,7 @@ class XopsMixin:
             + core
             + self._x_back(regD, shl)
             + self.ea_store(dEA, regD, 2, True)
-            + self.save_x(True)
+            + self.save_x()
             + [bx("lr")]
         )
 
@@ -220,7 +220,7 @@ class XopsMixin:
                     + core
                     + self._x_back(2, shl)
                     + [ldr(1, 5, self.SCRATCH), st(2, 1, 0)]
-                    + self.save_x(True)
+                    + self.save_x()
                     + [bx("lr")]
                 )
                 return Seq(a + routine, split=len(a))
@@ -235,7 +235,7 @@ class XopsMixin:
             + core
             + self._x_back(regD, shl)
             + self.ea_store(dEA, regD, 2, True)
-            + self.save_x(True)
+            + self.save_x()
             + [bx("lr")]
         )
 

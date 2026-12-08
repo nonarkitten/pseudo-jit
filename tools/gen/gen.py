@@ -1,7 +1,7 @@
 """The generator: the ARM instruction sequences for every 68000 opcode, one method per emitter function, built from the same pieces the sequences are made of: effective-address
 load / store, the ALU core with its flag fix-ups, the X flag. `Gen(offsets).generate(opcode)` returns the sequence for one opcode.
 
-Conventions (the runtime's): r5 = the dispatch table with cpu_t just below it; A0-A7 = r6-r13; D0 = r4 (pin-d0, the default), D1-D7 big-endian words at r5 + CPU_D0 + 4n; r0-r3
+Conventions (the runtime's): r5 = the dispatch table with cpu_t just below it; A0-A7 = r6-r13; D0-D7 big-endian words at r5 + CPU_D0 + 4n (with PJIT_D0_R4=1, the block code's sequences, D0 = r4); r0-r3
 scratch; r1 / r2 hold the source / destination extension value (an immediate, an address, a displacement + index) that the prefix of the translated code computed. ARM N Z V C are the
 68K's N Z V C (C is the 68K's carry, so inverted after a subtract); X is in the GE flags, inverted. A packed EA is (size << 6) | (mode << 3) | register, size 0/1/2 = byte/word/long.
 """
@@ -12,7 +12,7 @@ import re
 import optab
 from arm32 import *
 from paths import asm_offsets_path
-from emitters.base import Seq, X_LAZY, PIN_D0, FC_GPIO
+from emitters.base import Seq, D0_R4, FC_GPIO
 from emitters.ea import EAMixin
 from emitters.alu import AluMixin
 from emitters.shift import ShiftMixin
@@ -56,9 +56,8 @@ class Gen(EAMixin, AluMixin, ShiftMixin, MiscMixin, XopsMixin, FlowMixin, SrMixi
     # address in the word), not the split ones
     legacy = os.environ.get("PJIT_LEGACY") == "1"
 
-    def __init__(self, offsets, lazy_x=None):
-        self.lazy_x = X_LAZY if lazy_x is None else lazy_x  # see X_LAZY: the pure X producers do not save X
-        self.pin = PIN_D0
+    def __init__(self, offsets):
+        self.pin = D0_R4
         self.routines = {}
         self.natural = False
         self.o = offsets
@@ -83,7 +82,7 @@ class Gen(EAMixin, AluMixin, ShiftMixin, MiscMixin, XopsMixin, FlowMixin, SrMixi
             self.interp = False
 
     def coalesce_d0(self, seq):
-        """The pinned D0 copied to a scratch register, operated on there and copied back (`mov rX, r4 ... mov r4,
+        """D0 in r4 copied to a scratch register, operated on there and copied back (`mov rX, r4 ... mov r4,
         rX`) is operated on in place: both moves go and rX becomes r4
         in between. Exact when nothing between the moves names r4, rX is not named before the first move or
         after the last, and the sequence is straight-line (no branch, no

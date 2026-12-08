@@ -7,10 +7,8 @@
 ///        `qemu-system-arm ... -icount shift=0,sleep=off`.
 #include <stdint.h>
 #include "pjit.h"
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 #include "blk.h"
 extern blk_t pjit_blk;
-#endif
 #include "pjit_libc.h"
 #include "mem_be.h"
 #include "cp15.h"
@@ -234,24 +232,16 @@ int main(void)
 #ifdef BBB
     uint32_t eA[4], eB[4];
     uint32_t d1 = run_counted(pjit_prefetch, RUNS_A); for (int n = 0; n < 4; n++) eA[n] = ev_delta[n];
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     printf("[SCHED] after the first cached run: %u regions seen, %u reordered, %u blocks translated\n", pjit_blk.n_sched_try, pjit_blk.n_sched_ok, pjit_blk.n_translated);
     printf("[FUSE] %u compare + Bcc pairs translated in natural polarity\n", (unsigned)pjit_blk.n_fused);
-#endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t b_route0 = pjit_blk.n_route, b_one0 = pjit_blk.n_one, b_ins0 = pjit_blk.n_instr, b_tr0 = pjit_blk.n_translated;
-#endif
     uint32_t d2 = run_counted(pjit_prefetch, RUNS_B); for (int n = 0; n < 4; n++) eB[n] = ev_delta[n];
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
-#if (defined(PJIT_BLK) || defined(PJIT_TIER)) && defined(BBB)
+#if defined(BBB)
     { extern uint32_t blk_schedlog[] __attribute__((weak)); if (blk_schedlog) for (uint32_t i = 0; i < blk_schedlog[0]; i++) printf("[SLOG] %u %u %u %08X\n", i, blk_schedlog[1 + 3 * i], blk_schedlog[2 + 3 * i], blk_schedlog[3 + 3 * i]); }
 #endif
     printf("[SCHED] after the second: %u regions seen, %u reordered, %u blocks translated\n", pjit_blk.n_sched_try, pjit_blk.n_sched_ok, pjit_blk.n_translated);
-#endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     printf("[BLK] per run in steady state: %u router entries (%u of them interpret-one), %u blocks translated, %u instructions translated\n",
            (pjit_blk.n_route - b_route0) / RUNS_B, (pjit_blk.n_one - b_one0) / RUNS_B, (pjit_blk.n_translated - b_tr0) / RUNS_B, (pjit_blk.n_instr - b_ins0) / RUNS_B);
-#endif
     printf("[PMU] cached, per run: ARM instructions %u, mispredicted branches %u, L1D misses %u, L1I misses %u\n",
            (eB[0] - eA[0]) / dr, (eB[1] - eA[1]) / dr, (eB[2] - eA[2]) / dr, (eB[3] - eA[3]) / dr);
 #else
@@ -271,18 +261,14 @@ int main(void)
 #endif
     printf("[PERF] cached: %u " UNIT " per run = %u.%02u per 68K instruction (cold start %u)\n", (d2 - d1) / dr,
            (d2 - d1) / dr / per_run, ((d2 - d1) / dr % per_run) * 100 / per_run, d1);
-#ifdef BBB
-    for (uint32_t a = DHRYSTONE_LOAD & ~511u; a < DHRYSTONE_LOAD + dhrystone_image_size; a += 512)
-        printf("[XEXACT] line at %08X: %u (0 = not looked at, 1 = lazy, 2 = exact)\n", (unsigned)a, pjit_arena.xexact[(a >> 9) & 1023]);
-#endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     { printf("[BLK] %u blocks translated, %u router entries (%u interpret-one), %u links made, %u 68K instructions translated\n", pjit_blk.n_translated, pjit_blk.n_route, pjit_blk.n_one, pjit_blk.n_exits, pjit_blk.n_instr);
       printf("[FWD] slot loads %u (forwarded: %u moves, %u extends, %u deleted), slot stores %u\n", pjit_blk.n_slot_ld, pjit_blk.n_fwd_mov, pjit_blk.n_fwd_ext, pjit_blk.n_fwd_del, pjit_blk.n_slot_st); }
-#endif
 #ifdef SAMPLE
     sample_report();
 #endif
     printf("[LINKS] %u links made, %u evictions, %u lines invalidated\n", pjit_arena.links.made, pjit_arena.links.evictions, pjit_arena.links.invalidated);
+    printf("[SLOTS] %u instructions placed, %u longer than their span (interpreted, the last %04X)\n", (unsigned)pjit_place.fit, (unsigned)pjit_place.interp, (unsigned)pjit_place.op);
+    if (pjit_place.interp) { printf("[FAIL] an instruction's code ran past its slots (fill_overflow)\n"); failures++; }
     printf(failures ? "FAIL\n" : "PASS\n");
     return failures != 0;
 }

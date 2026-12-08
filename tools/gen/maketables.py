@@ -14,18 +14,26 @@ Branches to runtime routines stay symbolic (`b pjit_goto`); a DT branch into the
 pjit_drsr+N`; branches within
 a body are raw relative words."""
 
-import sys, os, re, struct, collections
+import sys, os, re, struct, collections, bisect
 
 sys.path.insert(0, os.path.dirname(__file__))
 from gen import Gen, read_offsets
-import abstract
+import abstract, addressed
 from arm32 import *
 import capstone
 
-PAD, BXLR, UNIT_WORDS = 0xE7F000F0, 0xE12FFF1E, int(os.environ.get("PJIT_UNIT_WORDS", "4"))
+PAD, BXLR = 0xE7F000F0, 0xE12FFF1E
 USED = [0]  # words of code in the DRSR (without the padding to 64-byte units)
 INFLATE = int(os.environ.get("PJIT_INFLATE", "1"))
 NOP = 0xE320F000
+WHOLE, WHOLE_ONE, BODY = 0x80, 0xC0, 0xA0  # pjit_arena.form | these ((d8,PC,Xn) with 2-word slots): the slot calls the DT entry / copies its one word / has only the body
+# 2 ARM words per guest halfword: an opcode's own words in the slot are at most one before a `bl` to its routine, or two with no routine
+SLOTW = 2  # ARM words per slot
+UNIT_WORDS = SLOTW  # a DRSR unit (DRSR_SHIFT in pjit.h): 8 bytes
+# ARM words per DT entry (DR_DT_SHIFT in pjit.h): beside the routine's slot form, the interpreter finds the routine's first words in the entry
+DTW = 4
+# the DRSR's routines ordered by how often slots call them (the profiles in tools/data), the hottest first; otherwise in opcode order
+HOTFIRST = os.environ.get("PJIT_HOTFIRST", "1") == "1"
 _m68k = capstone.Cs(capstone.CS_ARCH_M68K, capstone.CS_MODE_M68K_000)
 
 
@@ -202,36 +210,10 @@ def fold_bits(seq):
     return 1 << (rm - 1)
 
 
-def build(g, gx=None, lib=None, collect=None):
+def build(g, lib=None, collect=None, hot=None):
     drsr, index, first = [], {}, {}
     pad = udf0()
     cur = [0xFFFF]
-    crsr, unit_info = [], {}
-
-    def normalise(body):
-        """-> (the body's words without the final `bx lr`, a conditional `bx lr` turned into a branch to the
-        end; info byte)
-        """
-        if not body or body[-1] != BXLR or any(isinstance(w, tuple) for w in body):
-            return None, 0
-        words = list(body[:-1])
-        L = len(words)
-        if L > 120:
-            return None, 0x80
-        for k, w in enumerate(words):
-            if inlinable(w):
-                continue
-            if w >> 25 & 7 == 5 and not w >> 24 & 1 and w >> 28 != 0xF:  # b<cc> inside the body
-                tgt = k + 2 + (((w & 0xFFFFFF) ^ 0x800000) - 0x800000)
-                if k + 1 < tgt <= L:
-                    continue
-            elif (
-                w & 0x0FFFFFFF == 0x012FFF1E and w >> 28 != 0xE
-            ):  # bx<cc> lr: an early exit, to the end of the body
-                words[k] = (w & 0xF0000000) | 0x0A000000 | ((L - k - 2) & 0xFFFFFF)
-                continue
-            return None, 0x80
-        return words, 0x80 | (L + 1)
 
     def intern(body, raw=False):
         if collect is not None:
@@ -269,85 +251,54 @@ def build(g, gx=None, lib=None, collect=None):
             # PJIT_INFLATE=n: n times the footprint (an experiment: does the size of the tables matter on the
             # board?)
             drsr.extend([pad] * (UNIT_WORDS * (INFLATE - 1)))
-            nw, info = normalise(body)
-            unit_info[index[key]] = info
-            crsr.extend(
-                (nw if nw is not None else [])
-                + [pad] * (len(drsr) - len(crsr) - (len(nw) if nw is not None else 0))
-            )
         return index[key]
 
+    def dt_entry(head, u):
+        """A DT entry of DTW words: `head` (the words the interpreter runs first), then as many of routine u's first words as fit and can run
+        anywhere, then `bx lr` if nothing else is left of it, else a branch to the rest of it."""
+        words, base = list(head), u * UNIT_WORDS
+        k = 0
+        while len(words) + k < DTW - 1 and isinstance(drsr[base + k], int) and drsr[base + k] != PAD and inlinable(drsr[base + k]):
+            k += 1
+        words += drsr[base : base + k]
+        rest = drsr[base + k : base + k + 2]
+        alone = rest[0] == BXLR and (len(rest) == 1 or rest[1] == PAD)  # nothing but `bx lr` left (DBT's body starts with one and goes on)
+        words.append(bx("lr") if alone else ("b", "al", "pjit_drsr+%d" % ((base + k) * 4)))
+        return words + [NOP] * (DTW - len(words))
+
     illegal = intern([bx("lr")])
-    dt, ot, ot_x, fold, form = [], [], [], [], []
+    dt, ot, fold, form, wholes = [], [], [], [], []
     # Sharing a routine: a sequence of more than three words is split after its first m words (m = 2 or 3)
     # when what follows is the same for at least three opcodes (the
     # first m words name the registers, the tail is the operation). m = 1 is the leader + shared
     # body layout, which stays as it is.
     allseq = [g.generate(op) for op in range(65536)]
+    plain = allseq
+    allseq = addressed.choose(allseq, [g.generate(op, interp=True) for op in range(65536)])
+    rewritten = {op for op in range(65536) if allseq[op] is not plain[op]}  # the interpreter runs these as they are
 
     def plain_words(ws):
         return all(isinstance(w, int) and inlinable(w) for w in ws)
 
-    def tail_ok(t):  # a branch in the tail must stay inside the tail
-        for k, w in enumerate(t):
-            if (
-                isinstance(w, int)
-                and w >> 25 & 7 == 5
-                and w >> 28 != 0xF
-                and k + 2 + (((w & 0xFFFFFF) ^ 0x800000) - 0x800000) < 0
-            ):
-                return False
-        return True
-
-    tails = collections.Counter()
-    for s in allseq:
-        if (
-            s is not None
-            and gx is None
-            and not getattr(s, "split", 0)
-            and len(s) > 4
-            and all(isinstance(w, int) for w in s)
-        ):
-            for m in (2, 3):
-                tails[tuple(s[m:])] += 1
-
-    def choose_split(seq):
-        if (
-            gx is not None
-            or os.environ.get("PJIT_NOAUTOSPLIT")
-            or os.environ.get("PJIT_NOSHARE")
-            or hasattr(seq, "shared")
-            or getattr(seq, "split", 0)
-            or len(seq) <= 4
-            or not all(isinstance(w, int) for w in seq)
-            or seq[-1] != BXLR
-        ):
-            return 0
-        for m in (2, 3):
-            if tails[tuple(seq[m:])] >= 3 and plain_words(seq[:m]) and tail_ok(seq[m:]):
-                return m
-        return 0
-
     for op in range(65536):
         cur[0] = op
         seq, seqi = allseq[op], g.generate(op, interp=True)
+        if op in rewritten:
+            seqi = seq
         # the compact form (calls into generator routines) when the generator has one; the flat one is what
         # the checks run
         seq_d, seqi_d = getattr(seq, "shared", seq), getattr(seqi, "shared", seqi)
-        if gx is not None:  # the exact twin (it saves X): the same leader, so the DT is shared
-            seqx = gx.generate(op)
-            assert seqx[0] == seq[0], f"{op:04X}: the exact and lazy sequences have different leaders"
-            ot_x.append(intern(seqx[max(1, getattr(seqx, "split", 0)) :]) << 2 | ot_class(op))
-            # the interpreter always tracks X exactly (only cached code is lazy)
-            seqi = gx.generate(op, interp=True)
+        if EXT_D8_XPC in (ext[op] >> 4 & 15, ext[op] & 15) and seq[-1] == BXLR and list(seqi) == list(seq):
+            wholes.append(op)
         assert seq is not None and len(seq) >= 2, f"{op:04X}"
-        split = getattr(seq, "split", 0) or choose_split(seq)
+        split = getattr(seq, "split", 0)
+        if split > 1:
+            split = 1  # the rest of the own words go into the routine (a one-word routine is copied into the slot by the fill)
         if (
             not split
-            and gx is None
             and not os.environ.get("PJIT_NOAUTOSPLIT")
             and list(seqi) == list(seq)
-            and 2 <= len(seq) <= 4
+            and len(seq) == 2
             and seq[-1] == BXLR
             and all(isinstance(w, int) and inlinable(w) for w in seq[:-1])
         ):
@@ -356,33 +307,24 @@ def build(g, gx=None, lib=None, collect=None):
             split = len(seq) - 1
         if split:
             # the target layout: `split` words of the opcode's own code, then a routine shared with the
-            # family. The DT entry is [own words, nop padding, b routine] -- the same in
+            # family. The DT entry is [own words, b routine, nop padding] -- the same in
             # both worlds (a split sequence has no interpretive twin); the OT names the routine (the fill
             # copies the own words from the DT and then inlines / `bl`s the routine).
             assert 1 <= split <= 3, f"{op:04X}"
             if list(seqi) != list(seq):
-                assert getattr(seqi, "split", 0) == split and list(seqi[:split]) == list(
+                assert min(getattr(seqi, "split", 0), split) == split and list(seqi[:split]) == list(
                     seq[:split]
                 ), f"{op:04X}: the interpretive sequence splits differently"
             assert all(
                 isinstance(w, int) and inlinable(w) for w in seq[:split]
             ), f"{op:04X}: an own word that cannot be copied into a slot"
             u = intern(seq[split:])
-            if gx is not None:
-                assert getattr(seqx, "split", 0) == split and list(seqx[:split]) == list(
-                    seq[:split]
-                ), f"{op:04X}: the exact twin splits differently"
             ot.append(u << 2 | ot_class(op))
-            fold.append(
-                fold_bits(seq) & (fold_bits(seqx) if gx is not None else 3)
-                if op not in (0x48E7, 0x4CDF)
-                else 0
-            )
+            fold.append(fold_bits(seq) if op not in (0x48E7, 0x4CDF) else 0)
             form.append(split)
             ui = u if list(seqi) == list(seq) else intern(seqi[split:])
-            term = bx("lr") if seqi[split:] == [BXLR] else ("b", "al", "pjit_drsr+%d" % (ui * UNIT_WORDS * 4))
             # the terminal word follows the own words directly: the interpreter runs no padding
-            dt += list(seq[:split]) + [term] + [NOP] * (3 - split)
+            dt += dt_entry(seq[:split], ui)
             continue
         form.append(0)
         if seqi[0] != seq[0]:
@@ -392,25 +334,27 @@ def build(g, gx=None, lib=None, collect=None):
         ), f"{op:04X}: a relative branch as a leader"
         u = intern(seq_d[1:])
         ot.append(u << 2 | ot_class(op))
-        fold.append(
-            fold_bits(seq) & (fold_bits(seqx) if gx is not None else 3) if op not in (0x48E7, 0x4CDF) else 0
-        )
-        w1 = (
-            seqi_d[1]
-            if len(seqi_d) == 2
-            else ("b", "al", "pjit_drsr+%d" % (intern(seqi_d[1:]) * UNIT_WORDS * 4))
-        )
-        dt += [seq[0], w1, NOP, NOP]  # a DT entry is one cache slot (4 words); words 2 and 3 are not used yet
+        fold.append(fold_bits(seq) if op not in (0x48E7, 0x4CDF) else 0)
+        dt += dt_entry([seq[0]], intern(seqi_d[1:]))
 
-    def compact_table(table):
-        """Per opcode, for the loop compactor (pjit_fill, compact_try): bits 0-6 = the body's length in words + 1
-        when it can be copied into a block (straight line, ends in an
-        unconditional `bx lr`, every word an inlinable one or a forward branch inside the body; a conditional
-        `bx lr` was rewritten to a branch to the end: see crsr), else 0;
-        bit 7 = the body may be *called* from a block (it ends in `bx lr`, no word branches out to a runtime
-        routine, nothing reads lr).
-        """
-        return [unit_info[table[op] >> 2] for op in range(65536)]
+    # (d8,PC,Xn) with 2-word slots: the address (movw ; movt ; the index) takes the extension word's slot and a word of the opcode's, which leaves no
+    # room for the opcode's own words: the slot calls its DT entry, which runs the whole sequence (the same in both worlds), or copies the entry's word
+    # when it is one word and `bx lr`.
+    for op in wholes:
+        e = dt[op * DTW : op * DTW + 2]
+        one = e[1] == BXLR and isinstance(e[0], int) and inlinable(e[0]) and e[0] >> 24 & 15 != 15
+        form[op] |= WHOLE_ONE if one else WHOLE
+        assert not fold[op], f"{op:04X}: a displacement folded into a leader that the slot does not copy"
+    # JMP, JSR and MOVEM (d8,PC,Xn), whose sequences are not the interpreter's: the slot is the address and a one-word body, the branch to the
+    # core (JSR's and MOVEM's leader is a nop; pjit_goto_r1 is JMP's `mov r0, r1 ; b pjit_goto`)
+    for op, core in ((0x4EFB, "pjit_goto_r1"), (0x4EBB, "pjit_d_jsr"), (0x4CBB, "m2r_word"), (0x4CFB, "m2r_long")):
+        want = [mov(0, ("reg", 1)), sym("pjit_goto")] if op == 0x4EFB else [NOP, sym(core)]
+        assert op not in wholes and not fold[op] and list(allseq[op]) == want, f"{op:04X}"
+        ot[op] = intern([sym(core)]) << 2 | ot_class(op)
+        form[op] = BODY
+
+    if hot is not None:
+        drsr[:] = hot_first(hot, dt, ot, drsr, first)
 
     def inline_table(table):
         inl = []
@@ -426,51 +370,52 @@ def build(g, gx=None, lib=None, collect=None):
             inl.append(v)
         return inl
 
-    inl = inline_table(ot)
-    if gx is None:
-        ot_x = list(ot)
-    return (
-        dt,
-        ot,
-        drsr,
-        inl,
-        first,
-        ot_x,
-        inline_table(ot_x),
-        fold,
-        compact_table(ot),
-        compact_table(ot_x),
-        crsr,
-        form,
-    )
+    return dt, ot, drsr, inline_table(ot), first, fold, form
 
 
-def xcons_table():
-    """Per opcode, for the scan that decides whether a cache line is near an instruction that reads X
-    (pjit_fill): bits 0-1 say whether the
-    opcode reads X (1 = a pattern no 68000 brief extension word can have, so safe to test on every word; 2 =
-    one that an extension word can
-    look like: only trusted at an instruction start), bits 2-4 the number of extension words, so the scan can
-    step over them, bits 5-6 the displacement-folding marks of fold_bits().
-    Readers of X: ADDX SUBX ABCD SBCD ROXL (bit 8 set: never an extension word); NEGX, MOVE from SR, NBCD,
-    ROXR (can collide with the
-    extension word of an indexed mode: 0x4xxx is D4)."""
-    t = []
+def hot_first(wt, dt, ot, drsr, first):
+    """The DRSR with the routines reordered, the hottest first, and every reference to a unit renumbered (the OT entries, the symbolic
+    branches of the DT and of the routines, first). A routine's weight is the profile weight of the opcodes whose slots
+    call it (a body the fill copies into the slot is not called), plus that of the routines that branch to it; routines nobody calls keep their
+    order after the others. A routine is a unit that some reference names, up to the next such unit: the words inside it move together, so its
+    own relative branches stay right."""
+    unit = UNIT_WORDS * 4
+    sym = re.compile(r"pjit_drsr\+(\d+)$")
+    starts = sorted(first)
+    end = {u: (starts[k + 1] if k + 1 < len(starts) else len(drsr) // UNIT_WORDS) for k, u in enumerate(starts)}
+    w = collections.Counter()
     for op in range(65536):
-        free = (
-            ((op & 0xF130) in (0xD100, 0x9100) and (op & 0xC0) != 0xC0)
-            or (op & 0xF1F0) in (0xC100, 0x8100)
-            or ((op & 0xF118) == 0xE110 and (op & 0xC0) != 0xC0)
-            or (op & 0xFFC0) == 0xE5C0
-        )
-        prone = (
-            (op & 0xFF00) == 0x4000
-            or (op & 0xFFC0) == 0x4800
-            or ((op & 0xF018) == 0xE010 and (op & 0xC0) != 0xC0)
-            or (op & 0xFFC0) == 0xE4C0
-        )
-        t.append((1 if free else 2 if prone else 0) | (ext_word_count(op) - 1) << 2)
-    return t
+        u = ot[op] >> 2
+        e = drsr[u * UNIT_WORDS : end[u] * UNIT_WORDS]
+        n = next((k for k, x in enumerate(e[:16]) if x == BXLR or not inlinable(x)), None)
+        copied = n is not None and e[n] == BXLR and n <= ext_word_count(op) * (SLOTW - 1)  # the span's words after the leader, roughly
+        if not copied:
+            w[u] += wt.get(op, 0)
+    for u in reversed(starts):  # a routine's callees were interned before it: they have lower numbers
+        for x in drsr[u * UNIT_WORDS : end[u] * UNIT_WORDS]:
+            if isinstance(x, tuple) and sym.match(x[2]):
+                w[int(sym.match(x[2])[1]) // unit] += w[u]
+    order = sorted(starts, key=lambda u: (-w[u], u) if w[u] else (1, u))
+    new, nd = {}, []
+    for u in order:
+        new[u] = len(nd) // UNIT_WORDS
+        nd += drsr[u * UNIT_WORDS : end[u] * UNIT_WORDS]
+
+    def fix(x):  # a branch to a routine, or into one (a DT entry that holds the routine's first words)
+        if isinstance(x, tuple) and sym.match(x[2]):
+            old = int(sym.match(x[2])[1])
+            u = starts[bisect.bisect_right(starts, old // unit) - 1]
+            assert old % 4 == 0 and u <= old // unit < end[u], x
+            return (x[0], x[1], "pjit_drsr+%d" % (new[u] * unit + old - u * unit))
+        return x
+
+    nd = [fix(x) for x in nd]
+    dt[:] = [fix(x) for x in dt]
+    ot[:] = [new[e >> 2] << 2 | e & 3 for e in ot]
+    old = dict(first)
+    first.clear()
+    first.update({new[u]: v for u, v in old.items() if u in new})
+    return nd
 
 
 def text(words, out, plain=False, notes=None):
@@ -510,9 +455,7 @@ def text_bytes(vals, unit, out):
 
 def main():
     offs = read_offsets()
-    lazy = os.environ.get("PJIT_X_LAZY", "0") == "1"
-    g = Gen(offs, lazy_x=lazy)
-    gx = Gen(offs, lazy_x=False) if lazy else None  # lazy tables + their exact twins, or just the exact ones
+    g = Gen(offs)
     plain = "--words" in sys.argv  # every word as .word: the variant `as` is checked against
     memo = {}
     gen0 = g.generate
@@ -524,21 +467,10 @@ def main():
         return memo[k]
 
     g.generate = memo_gen
-    if gx is not None:
-        genx = gx.generate
-        memox = {}
-
-        def memo_genx(op, interp=False):
-            k = (op, interp)
-            if k not in memox:
-                memox[k] = genx(op, interp=interp)
-            return memox[k]
-
-        gx.generate = memo_genx
     lib = None
     if not os.environ.get("PJIT_NOABSTRACT"):
         users = {}
-        build(g, gx, collect=users)
+        build(g, collect=users)
         import weights
 
         profs = weights.profiles()
@@ -569,12 +501,17 @@ def main():
             % (lib.saved, len(lib.map), len(lib.routines))
         )
     USED[0] = 0
-    dt, ot, drsr, inl, first, ot_x, inl_x, fold, cinl, cinl_x, crsr, form = build(g, gx, lib=lib)
+    hot = None
+    if HOTFIRST:
+        import weights
+
+        hot = weights.combined(weights.profiles())
+    dt, ot, drsr, inl, first, fold, form = build(g, lib=lib, hot=hot)
     if os.environ.get("PJIT_STATS"):  # which families own the DRSR: words of code per emitter, bodies, users
         pad = udf0()
         users = collections.Counter(w >> 2 for w in ot)
         starts = sorted(first)
-        fam = collections.defaultdict(lambda: [0, 0, 0, 0])
+        fam = collections.defaultdict(lambda: [0, 0, 0])
         for k, u in enumerate(starts):
             end = (starts[k + 1] if k + 1 < len(starts) else len(drsr) // UNIT_WORDS) * UNIT_WORDS
             body = drsr[u * UNIT_WORDS : end]
@@ -584,17 +521,10 @@ def main():
             f[0] += len(body)
             f[1] += 1
             f[2] += users[u]
-            if cinl[first[u]] == 0:
-                f[3] += len(body)
         tot = [0, 0]
-        for name, (w, n, us, nc) in sorted(fam.items(), key=lambda kv: -kv[1][0])[:45]:
-            sys.stderr.write(
-                "%-22s %6d words %5d bodies %6d users   %6d words not compactable\n" % (name, w, n, us, nc)
-            )
-        sys.stderr.write(
-            "total %d words, %d not compactable\n"
-            % (sum(v[0] for v in fam.values()), sum(v[3] for v in fam.values()))
-        )
+        for name, (w, n, us) in sorted(fam.items(), key=lambda kv: -kv[1][0])[:45]:
+            sys.stderr.write("%-22s %6d words %5d bodies %6d users\n" % (name, w, n, us))
+        sys.stderr.write("total %d words\n" % sum(v[0] for v in fam.values()))
     cpu = offs["CPU_SIZE"]
     off = {
         "dt": cpu,
@@ -603,15 +533,10 @@ def main():
         "movem": cpu + offs["ARENA_MOVEM"],
         "inl": cpu + offs["ARENA_INL"],
         "links": cpu + offs["ARENA_LINKS"],
-        "ot_x": cpu + offs["ARENA_OTX"],
-        "inl_x": cpu + offs["ARENA_INLX"],
-        "xcons": cpu + offs["ARENA_XCONS"],
-        "xexact": cpu + offs["ARENA_XEXACT"],
-        "cinl": cpu + offs["ARENA_CINL"],
-        "cinl_x": cpu + offs["ARENA_CINLX"],
+        "fold": cpu + offs["ARENA_FOLD"],
         "form": cpu + offs["ARENA_FORM"],
     }
-    assert off["ext"] - off["dt"] == 16 * 65536
+    assert off["ext"] - off["dt"] == 4 * DTW * 65536 == 4 * len(dt)
     out = []
 
     def at(k, what):
@@ -629,7 +554,7 @@ def main():
         dt,
         out,
         plain,
-        {4 * op: f"{op:04X}  {m68k_text(op)}   [{(g.winner[op] or 'illegal')[5:]}]" for op in range(65536)},
+        {DTW * op: f"{op:04X}  {m68k_text(op)}   [{(g.winner[op] or 'illegal')[5:]}]" for op in range(65536)},
     )
     at("ext", "ext")
     text_bytes(list(ext), 1, out)
@@ -640,21 +565,12 @@ def main():
     at("inl", "inl")
     text_bytes(inl, 1, out)
     at("links", "links")
-    out.append(f"\t.skip\t{off['ot_x'] - off['links']}\t\t@ links: zero")
-    at("ot_x", "ot_x")
-    text_bytes(ot_x, 2, out)
-    at("inl_x", "inl_x")
-    text_bytes(inl_x, 1, out)
-    at("xcons", "xcons")
-    text_bytes([a | f << 5 for a, f in zip(xcons_table(), fold)], 1, out)
-    at("cinl", "cinl")
-    text_bytes(cinl, 1, out)
-    at("cinl_x", "cinl_x")
-    text_bytes(cinl_x, 1, out)
+    out.append(f"\t.skip\t{off['fold'] - off['links']}\t\t@ links: zero")
+    at("fold", "fold")
+    text_bytes(fold, 1, out)
     at("form", "form")
     text_bytes(form, 1, out)
-    at("xexact", "xexact")
-    out.append(f"\t.skip\t{offs['ARENA_SIZE'] - off['xexact']}\t\t@ xexact: zero")
+    assert offs["ARENA_SIZE"] == off["form"] + 65536
     out.append("\t.size pjit_arena, . - pjit_arena")
     out.append(
         '\n\t.section .data.pjit_drsr,"aw",%progbits\n\t.balign 64\n\t.global pjit_drsr\n\t.type pjit_drsr, %object\npjit_drsr:'
@@ -670,11 +586,7 @@ def main():
         },
     )
     out.append("\t.size pjit_drsr, . - pjit_drsr")
-    out.append(
-        '\n\t.section .data.pjit_crsr,"aw",%progbits\n\t.balign 64\n\t.global pjit_crsr\n\t.type pjit_crsr, %object\npjit_crsr:'
-    )
-    text(crsr, out, plain)
-    out.append("\t.size pjit_crsr, . - pjit_crsr")
+    assert len(drsr) // UNIT_WORDS <= 1 << 14, "the OT's 14-bit unit index cannot reach the whole DRSR (DRSR_MAX_UNITS)"
     print("\n".join(out))
     sys.stderr.write(
         "maketables: %d DRSR bytes (%d units), %d distinct bodies; %d bytes of code, %.0f%% padding\n"

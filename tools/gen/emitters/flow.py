@@ -31,7 +31,7 @@ class FlowMixin:
         cc = self._arm_cc(op)
         if cc == "nv":
             cc = "al"
-        # the displacement is added to the guest PC (r4; with the pinned D0: loaded from cpu->ipc into r0,
+        # the displacement is added to the guest PC (r4; with D0 in r4: loaded from cpu->ipc into r0,
         # which is the new PC for pjit_i_chk_pc)
         if self.interp:
             pc = 0 if self.pin else 4
@@ -179,7 +179,7 @@ class FlowMixin:
         return [first, sym("pjit_d_jsr")]
 
     def _goto(self):
-        # (the target is in r0; with the pinned D0 pjit_i_chk_pc takes it from there)
+        # (the target is in r0; with D0 in r4 pjit_i_chk_pc takes it from there)
         return (
             ([nop(), sym("pjit_i_chk_pc")] if self.pin else [mov(4, ("reg", 0)), sym("pjit_i_chk_pc")])
             if self.interp

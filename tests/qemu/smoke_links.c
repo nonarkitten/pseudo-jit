@@ -6,13 +6,6 @@
 #include <stdint.h>
 #include "pjit.h"
 #include "mem_be.h"
-#if defined(PJIT_BLK) && !defined(PJIT_TIER)
-int main(void)
-{
-    printf("=== %s ===\nno slot cache in a block-only build: nothing to check\nPASS\n", "smoke_links");
-    return 0;
-}
-#else
 
 extern void emit_opcode_table(void);
 
@@ -78,4 +71,3 @@ int main(void)
     printf(fail ? "FAIL\n" : "PASS\n");
     return fail ? 1 : 0;
 }
-#endif

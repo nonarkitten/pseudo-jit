@@ -7,7 +7,7 @@
 
 QEMU_MACHINE = -M virt -cpu cortex-a15 -m 128M -nographic -semihosting     # cortex-a15 so the A15-only instructions the tests use run
 
-CFLAGS   = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -O1 -g -Wall $(INCLUDES) $(CORE_DEFS) $(EXTRA_CFLAGS)
+CFLAGS   = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -O1 -g -Wall $(INCLUDES) $(EXTRA_CFLAGS)
 ASFLAGS  = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -I$(GEN) $(CORE_ASM)
 
 QEMU_VIRT_SRCS = platform/qemu_virt/boot.S platform/qemu_virt/irq.S platform/qemu_virt/console_uart.c platform/qemu_virt/semihost_exit.c
@@ -49,7 +49,7 @@ $(QO)/btables.o: $(GEN)/btables.s $(QEMU_STAMP)
 QEMU_CORE_OBJS = $(patsubst %.c,$(QO)/%.o,$(PJIT_C_SRCS)) $(patsubst %.s,$(QO)/%.o,$(PJIT_S_SRCS)) \
                  $(patsubst %.c,$(QO)/%.o,$(PLATFORM_SRCS)) $(patsubst %.S,$(QO)/%.o,$(PLATFORM_ASM_SRCS)) \
                  $(patsubst %.c,$(QO)/%.o,$(filter %.c,$(QEMU_VIRT_SRCS))) $(patsubst %.S,$(QO)/%.o,$(filter %.S,$(QEMU_VIRT_SRCS))) \
-                 $(QO)/tables.o $(if $(HAS_BLOCKS),$(QO)/btables.o)
+                 $(QO)/tables.o $(QO)/btables.o
 
 -include $(QEMU_CORE_OBJS:.o=.d)
 
@@ -60,9 +60,9 @@ TEST_NAMES = smoke_tables smoke_div smoke_call_exec smoke_branch_exec smoke_loop
 	smoke_bcd_exec smoke_movep_exec smoke_addq_an_word smoke_jmp_flags_preserved smoke_bra_flags smoke_ot smoke_run smoke_ea_alu_interp \
 	smoke_xmodes_interp smoke_exception_interp smoke_control_interp smoke_run_dr smoke_ea_alu_dr smoke_xmodes_dr smoke_exception_dr \
 	smoke_control_dr smoke_irq_interp smoke_irq_dr smoke_alias_interp smoke_alias_dr smoke_kernels smoke_movem_sp smoke_movem_sp_dr \
-	smoke_links smoke_rts smoke_index smoke_index_dr smoke_xlazy smoke_fuse smoke_bsrb smoke_tinybasic smoke_movem_ea smoke_movem_ea_dr \
+	smoke_links smoke_rts smoke_gcall smoke_pred smoke_index smoke_index_dr smoke_x_lines smoke_fuse smoke_bsrb smoke_tinybasic smoke_movem_ea smoke_movem_ea_dr \
 	smoke_defer smoke_loops smoke_bcache smoke_ext_audit smoke_ext_audit_interp smoke_lzt smoke_fill_spill smoke_evict_stress \
-	smoke_fill_pad smoke_blkfast_empty smoke_printf smoke_probe_interp smoke_probe_dr smoke_jumptable
+	smoke_fill_pad smoke_blkfast_empty smoke_printf smoke_probe_interp smoke_probe_dr smoke_jumptable smoke_dhrystone
 # these depend on the QEMU timer's real-time behaviour: run alone, after the others (an oversubscribed host makes them flaky)
 TIMING_TESTS = smoke_timer smoke_irq_interp smoke_irq_dr
 QEMU_ELFS = $(patsubst %,$(QEMUDIR)/%.elf,$(TEST_NAMES))

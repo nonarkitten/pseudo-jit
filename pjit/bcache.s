@@ -152,7 +152,7 @@ bc_commit:
 	.size	bc_commit, . - bc_commit
 
 @ ---------------------------------------------------------------------------------------------------------------------------------
-@ r0 = bc, r1 = stub (the address of the patchable word), r2 = type (0 forward, 1 call, 2 backward), r3 = target (a live block's code address)
+@ r0 = bc, r1 = stub (the address of the patchable word), r2 = type (0 forward, 1 call, 2 backward, 3 guarded), r3 = target (a live block's code address)
 @ -> r0 = 1 linked, 0 the target segment's list is full (nothing changed)
 	.global	bc_link
 	.type	bc_link, %function
@@ -325,6 +325,8 @@ bc_turnover:
 2:	cmp	r3, #1
 	moveq	r12, r10                                @ bl h_call
 	movne	r12, r9                                 @ bl h_exit
+	cmp	r3, #3
+	ldreq	r12, [r4, #BC_H_GCALL]                  @ bl h_gcall (a guarded stub's branch)
 	sub	r12, r12, r1
 	sub	r12, r12, #8
 	mov	r12, r12, asr #2

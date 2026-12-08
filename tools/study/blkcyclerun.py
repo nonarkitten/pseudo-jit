@@ -88,7 +88,7 @@ try:
     out = p.stdout
 except subprocess.TimeoutExpired as e:
     out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-# the block runtime (BLK=1 build): the runtime text, the ring of translated blocks
+# the block runtime: the runtime text, the ring of translated blocks
 cache = syms["blk_ring"]
 drsr = 0
 drsr_size = 0

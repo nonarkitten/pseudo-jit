@@ -76,7 +76,7 @@ int main(void)
         printf("[COST] %04X %d %d %d\n", c->op, cyc, ins, mis);
         // the translated code of the first copy (after the warm run of K = KB): one line per slot, 4 ARM words
         for (int hw = 0; hw < c->nwords; hw++) {
-            const uint32_t *q = (const uint32_t *)((uint32_t)cpu->cache_data + ((((uint32_t)code_mem + hw * 2) & 0x7FFFFu) << 3));
+            const uint32_t *q = (const uint32_t *)PJIT_SLOT_OF((uint32_t)code_mem + hw * 2);
             printf("[SLOT] %04X %d %08X %08X %08X %08X\n", c->op, hw, (unsigned)q[0], (unsigned)q[1], (unsigned)q[2], (unsigned)q[3]);
         }
     }

@@ -20,11 +20,11 @@ import armdce
 import os
 
 # D0 lives in r4: its "slot accesses" are register moves / extends / bit-field inserts on r4
-PIN_D0 = os.environ.get("PJIT_PIN_D0", "1") == "1"
+D0_R4 = os.environ.get("PJIT_D0_R4", "0") == "1"
 
 
-def slot_pinned(w):
-    """The pinned D0 as a slot: `mov rd, r4` / `uxt* sxt* rd, r4` are loads of D0, `mov r4, rs` / `bfi r4, rs,
+def slot_r4(w):
+    """D0 in r4 as a slot: `mov rd, r4` / `uxt* sxt* rd, r4` are loads of D0, `mov r4, rs` / `bfi r4, rs,
     #0, #8|16` are stores. -> as slot(), or None.
     """
     cond = w >> 28 != 14
@@ -52,8 +52,8 @@ def slot(w, d0):
     if isinstance(w, tuple):
         return None
     w = int(w)
-    if PIN_D0:
-        r = slot_pinned(w)
+    if D0_R4:
+        r = slot_r4(w)
         if r is not None:
             return r
     if (w >> 16 & 15) != 5:
@@ -182,8 +182,8 @@ def forward(words, mirror, d0, may_delete=True):
         out.append(w)
         if info.writes & 0xF:
             mirror = {r: e for r, e in mirror.items() if not info.writes >> r & 1}
-        if PIN_D0 and info.writes >> 4 & 1:
-            # the pinned D0 was written by something that is not a store the map knows
+        if D0_R4 and info.writes >> 4 & 1:
+            # D0 in r4 was written by something that is not a store the map knows
             mirror = {r: e for r, e in mirror.items() if e[0] != 0}
         if (int(w) >> 28) != 14 and False:
             pass

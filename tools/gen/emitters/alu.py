@@ -4,7 +4,7 @@ Part of `gen.Gen`; emitters/__init__.py lists the other groups.
 """
 
 from arm32 import *
-from emitters.base import Seq, X_LAZY
+from emitters.base import Seq
 
 
 class AluMixin:
@@ -13,9 +13,7 @@ class AluMixin:
     """
 
     # ---- flags ----
-    def save_x(self, exact=False):  # X := C, without reading the byte (its low nibble is never trusted)
-        if self.lazy_x and not exact:
-            return []  # lazy: pure X producers do not save it (see X_LAZY); ADDX & co keep theirs
+    def save_x(self):  # X := C, without reading the byte (its low nibble is never trusted)
         # X lives in the GE flags while the guest runs: GE[3:0] = 1111 when X is CLEAR ("GE = not X"). `sbc
         # r0,r0,r0` turns C into data (0 when C
         # is set, -1 when clear); `uadd8 r0,r0,r0` makes every byte lane carry exactly when that data is -1.
@@ -264,7 +262,7 @@ class AluMixin:
         sEA = size << 6 | (opcode & 0x3F)
         dEA = size << 6 | ((opcode & 0x0E00) >> 9) | ((opcode & 0x01C0) >> 3)
         if self.pin and size == 2 and (dEA & 0x3F) == 0:
-            # MOVE.L <ea>,D0: the pinned D0 is the destination of the load itself (no temporary, no store);
+            # MOVE.L <ea>,D0: D0 in r4 is the destination of the load itself (no temporary, no store);
             # the flags come from the one `adds r4, src, #0`
             s = self.ea_load(sEA, 4, 1, False, inplace=True)
             if s is None:

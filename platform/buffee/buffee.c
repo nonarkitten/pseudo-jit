@@ -30,9 +30,33 @@ void pjit_console_putc(char c)
 void bbb_led(uint32_t mask) { (void)mask; }
 
 // ---- performance monitor -----------------------------------------------------------------------------------------------------
+#ifdef PMU_CACHE
+// The cache study (-DPMU_CACHE=1 or 2): the four counters count these events whatever the caller asks for, and the ESC report gives their totals since the start
+// (64-bit, added up at every interrupt: one comes far more often than a 32-bit counter wraps).
+//   1: L2 accesses (0x43), L2 cacheable misses (0x44), L1D refills (0x03), L1I refills (0x01);  2: L1I accesses (0x50), L1I refills, L1D accesses (0x04), L1D refills;
+//   3: L2 accesses, L2 misses, AXI read and write data transfers (0x45, 0x46: what leaves the core, to the DDR or the Amiga's bus)
+static const uint8_t pmu_cache_ev[3][4] = { { 0x43, 0x44, 0x03, 0x01 }, { 0x50, 0x01, 0x04, 0x03 }, { 0x43, 0x44, 0x45, 0x46 } };
+static const char *const pmu_cache_name[3][4] = { { "L2 accesses", "L2 misses", "L1D refills", "L1I refills" }, { "L1I accesses", "L1I refills", "L1D accesses", "L1D refills" },
+                                                  { "L2 accesses", "L2 misses", "AXI reads", "AXI writes" } };
+static uint64_t pmu_sum[5];
+static uint32_t pmu_last[5];
+uint32_t bbb_pmu_cycles(void);
+uint32_t bbb_pmu_event(int n);
+static void pmu_accumulate(void)
+{
+    uint32_t v[5];
+    for (int n = 0; n < 4; n++) v[n] = bbb_pmu_event(n);
+    v[4] = bbb_pmu_cycles();
+    for (int n = 0; n < 5; n++) { pmu_sum[n] += v[n] - pmu_last[n]; pmu_last[n] = v[n]; }
+}
+#endif
 void bbb_pmu_start(const uint8_t events[4])
 {
     uint32_t v;
+#ifdef PMU_CACHE
+    events = pmu_cache_ev[PMU_CACHE - 1];
+    for (int n = 0; n < 5; n++) { pmu_sum[n] = 0; pmu_last[n] = 0; }
+#endif
     __asm__ volatile ("mrc p15, 0, %0, c9, c12, 0" : "=r"(v));
     v |= 1u | 2u | 4u;
     v &= ~(1u << 3);
@@ -164,7 +188,9 @@ void bbb_map_low(uint32_t addr)
 /* ---- the resident tag that adds our RAM regions to exec's memory list --------------------------------------------------------------------------
    Kickstart 3.1's coldstart scan (F80E42) walks $F80000-$FFFFFF and $F00000-$F7FFFF for RomTags (checked once with a ROM scanner against the 40.63 image). The lower half of the MapROM
    megabyte is ours, so a RomTag there is found without touching the Kickstart image. Its init (COLDSTART, priority 106: after expansion.library has configured the real boards, before
-   'diag init') is 68K code that calls exec AddMemList for each accepted region from the table that follows it. Regions at the A500's slow RAM ($C00000-$DFFFFF) are left to exec's own probe. */
+   'diag init') is 68K code that calls exec AddMemList for each accepted region from the table that follows it. Regions at the A500's slow RAM ($C00000-$DFFFFF) are left to exec's own probe.
+   A region whose last byte exec already knows (TypeOfMem) is not added again: a RAM board on the bus that autoconfigured at the same addresses (a Kipper2k's 8 MB at $200000) is then
+   the board's DRAM in the guest's eyes, and exec keeps the one entry it made for it while expansion.library ran (ExecBase moves there, as onto any early fast RAM). */
 static struct { uint32_t base, size; } buffee_rg[4];
 static unsigned buffee_nrg;
 static void buffee_install_tag(void)
@@ -176,7 +202,7 @@ static void buffee_install_tag(void)
 #define W(v) (B((v) >> 8), B(v))
 #define L(v) (W((v) >> 16), W(v))
     static const char nm[] = "buffee.ram", id[] = "buffee.ram 1.0 (Buffee memory regions)";
-    uint32_t nm_o = 26, id_o = nm_o + sizeof nm, code_o = (id_o + sizeof id + 1) & ~1u, tab_o = code_o + 44, end_o = tab_o + 12 * 5;
+    uint32_t nm_o = 26, id_o = nm_o + sizeof nm, code_o = (id_o + sizeof id + 1) & ~1u, tab_o = code_o + 62, end_o = tab_o + 12 * 5;
     W(0x4AFC); L(G); L(G + end_o); B(0x01); B(1); B(0); B(106); L(G + nm_o); L(G + id_o); L(G + code_o);
     for (unsigned i = 0; i < sizeof nm; i++) B(nm[i]);
     for (unsigned i = 0; i < sizeof id; i++) B(id[i]);
@@ -184,14 +210,21 @@ static void buffee_install_tag(void)
     W(0x48E7); W(0x2020);                                                          // movem.l d2/a2,-(a7)
     W(0x45FA); W(tab_o - (code_o + 6));                                            // lea tab(pc),a2
     W(0x202A); W(4);                                                               // l: move.l 4(a2),d0   (size; 0 ends)
-    W(0x6716);                                                                     //    beq.s done
+    W(0x6728);                                                                     //    beq.s done
+    W(0x2252);                                                                     //    movea.l (a2),a1
+    W(0xD3C0);                                                                     //    adda.l d0,a1
+    W(0x5389);                                                                     //    subq.l #1,a1      (the region's last byte: a MemHeader at the base is not in its own range)
+    W(0x4EAE); W(0xFDEA);                                                          //    jsr -534(a6)      TypeOfMem
+    W(0x4A80);                                                                     //    tst.l d0
+    W(0x6614);                                                                     //    bne.s next        (exec has memory there already)
     W(0x222A); W(8);                                                               //    move.l 8(a2),d1   (attributes)
+    W(0x202A); W(4);                                                               //    move.l 4(a2),d0   (size)
     W(0x7400);                                                                     //    moveq #0,d2       (priority)
     W(0x2052);                                                                     //    movea.l (a2),a0   (base)
-    W(0x43FA); W(nm_o - (code_o + 22 + 2));                                        //    lea name(pc),a1
+    W(0x43FA); W(nm_o - (code_o + 42));                                            //    lea name(pc),a1
     W(0x4EAE); W(0xFD96);                                                          //    jsr -618(a6)      AddMemList
-    W(0x45EA); W(12);                                                              //    lea 12(a2),a2
-    W(0x60E4);                                                                     //    bra.s l
+    W(0x45EA); W(12);                                                              // next: lea 12(a2),a2
+    W(0x60D2);                                                                     //    bra.s l
     W(0x4CDF); W(0x0404);                                                          // done: movem.l (a7)+,d2/a2
     W(0x7000); W(0x4E75);                                                          //    moveq #0,d0 ; rts
     for (unsigned i = 0; i < buffee_nrg; i++) {
@@ -345,7 +378,10 @@ uint32_t buffee_last_pc, buffee_last_r4, sample_stop, sample_verbose; volatile u
 static volatile uint32_t sample_period;               // cycles between PC samples (0 = off)
 static volatile uint32_t sample_n;
 static uint32_t prof_pace, prof_other, prof_slot, prof_blk, prof_mb[17];   // the sampler's tally: where the host was (the pace governor's hook, other host code: the interpreter, C, the
-static struct { uint32_t pc, n; } prof_top[8];                            // runtime; the slot cache; blocks), the guest megabyte behind it (16: above 16 MB), the commonest host PCs outside the caches
+#ifndef PROF_TOP
+#define PROF_TOP 64                                                      // (-DPROF_TOP=n: more lines kept, for a layout by heat)
+#endif
+static struct { uint32_t pc, n; } prof_top[PROF_TOP];                     // runtime; the slot cache; blocks), the guest megabyte behind it (16: above 16 MB), the commonest 64-byte lines of host code outside the caches
 extern const char pjit_prefetch_pace[] __attribute__((weak)), pjit_prefetch_poll[] __attribute__((weak));
 uint32_t buffee_irq_pc, buffee_irq_r4;                             // the interrupted host PC (set by the stub in boot.S)
 
@@ -355,7 +391,7 @@ static uint32_t guest_pc_of(uint32_t host)
     uint32_t base = (uint32_t)cpu_state.cache_data;
     if (host - base < DR_CACHE_BYTES) {
         uint32_t off = host - base;
-        return ((uint32_t)cpu_state.tags[off >> DR_HL_SHIFT] << DR_TAG_SHIFT) | (off >> 3);
+        return ((uint32_t)cpu_state.tags[off >> DR_HL_SHIFT] << DR_TAG_SHIFT) | (off >> DR_G2H_SHIFT);
     }
     return __builtin_bswap32(cpu_state.ipc);
 }
@@ -371,11 +407,12 @@ static void prof_note(uint32_t h)
         if (pjit_prefetch_pace && h - (uint32_t)pjit_prefetch_pace < (uint32_t)(pjit_prefetch_poll - pjit_prefetch_pace)) prof_pace++;
         else prof_other++;
         g = __builtin_bswap32(cpu_state.ipc);
-        for (k = 0; k < 8; k++) {
+        h &= ~63u;
+        for (k = 0; k < PROF_TOP; k++) {
             if (prof_top[k].n && prof_top[k].pc == h) break;
             if (prof_top[k].n < prof_top[low].n) low = k;
         }
-        if (k == 8) { k = low; prof_top[k].pc = h; }
+        if (k == PROF_TOP) { k = low; prof_top[k].pc = h; }      // (the space-saving count: a newcomer takes the smallest count over, an upper bound of its own)
         prof_top[k].n++;
     }
     prof_mb[(g >> 20) < 16 ? g >> 20 : 16]++;
@@ -430,7 +467,9 @@ void buffee_sampler_start(uint32_t cycles)
     sample_period = cycles;
     REG32(INTC + 0x88) = 1u << 3;                                                   // MIR_CLEAR0: line 3 (the performance monitor)
     __asm__ volatile("mcr p15, 0, %0, c9, c12, 5" :: "r"(1));
+#ifndef PMU_CACHE
     __asm__ volatile("mcr p15, 0, %0, c9, c13, 1" :: "r"(0x11u));                   // counter 1 counts cycles
+#endif                                                                              // (the cache study: it keeps its event, so a sample comes every `cycles` L2 misses or L1I refills)
     __asm__ volatile("mcr p15, 0, %0, c9, c13, 2" :: "r"(-cycles));
     __asm__ volatile("mcr p15, 0, %0, c9, c12, 3" :: "r"(0xFFFFFFFFu));
     __asm__ volatile("mcr p15, 0, %0, c9, c14, 1" :: "r"(2));                       // PMINTENSET: counter 1
@@ -440,6 +479,9 @@ void buffee_sampler_start(uint32_t cycles)
 void bbb_exit(uint32_t code);
 unsigned buffee_irq_c(void)
 {
+#ifdef PMU_CACHE
+    pmu_accumulate();
+#endif
     uint32_t n = REG32(INTC_SIR_IRQ) & 0x7F;
     unsigned lvl = 0;
     if (n == 3) {
@@ -556,7 +598,8 @@ static void rawh(const char *t, uint32_t v) { while (*t) rawc(*t++); for (int i 
 //     page in it is protected; ROM stays sections).
 // A guest write to a protected page is a permission fault; the abort handler emulates the store (the page is made writable around it) and, if it overlaps a recorded line, calls
 // pjit_post_flush(): both tiers are flushed at the router's next entry (the faulting store sits inside a translated slot, so the flush cannot run under it). A data write to a page that
-// merely shares a page with code costs one fault, not a flush (library bases sit next to their jump tables). A store the handler cannot decode unprotects the page, posts the flush and
+// merely shares a page with code costs one fault, not a flush (library bases sit next to their jump tables); a page that takes many such faults while none of its code is in a block
+// is opened instead (smc_store): writable, its code interpreted until the next flush. A store the handler cannot decode unprotects the page, posts the flush and
 // is retried. The flush (pjit_platform_flush) unprotects every page and empties the records. DMA masters (blitter, disk) write behind the CPU's back and are not seen.
 // Tracked space: the guest megabytes that are translated (a region's, plus the MapROM megabyte and the low RAM a test maps) are numbered 0..smc_nmb-1 in the order their backing is
 // allocated; smc_xlat[guest megabyte] = that number + 1 (0: not translated: the interpreter runs it, no bitmaps). The runtime reads the same table (cpu->xlat) for its translate test and its
@@ -568,22 +611,25 @@ uint8_t pjit_pace_mb[4096] __attribute__((aligned(64)));      // 1 = the megabyt
 static uint16_t smc_xlat[4096] __attribute__((aligned(64)));
 static uint16_t smc_inv[512];                                 // tracked megabyte -> guest megabyte
 static uint32_t smc_nmb, smc_nregion_mb, smc_rom_idx = ~0u, smc_low_idx = ~0u;
-static uint32_t *smc_lines, *smc_exact, *smc_prot, (*smc_l2)[256];
+static uint32_t *smc_lines, *smc_exact, *smc_open, *smc_blkpg, *smc_prot, (*smc_l2)[256], *smc_win;
+static uint32_t smc_win_tag[256];                            // the guest page each of the store window's 256 pages shows (not page-aligned: none)
 static unsigned smc_l2used, smc_l2n;
 static inline uint32_t smc_fold(uint32_t a) { uint32_t x = smc_xlat[a >> 20]; return x ? (((x - 1) << 20) | (a & 0xFFFFFu)) : ~0u; }
 static inline uint32_t smc_unfold(uint32_t f) { return ((uint32_t)smc_inv[f >> 20] << 20) | (f & 0xFFFFFu); }
 static struct { uint32_t a, n, last, lastsize; } smc_hot_hit[24], smc_hot_page[24];     // where the hits (128-byte line) and the faults (page) land: the most frequent
 static uint32_t smc_note_exact, smc_note_size;
 static uint32_t smc_ring[4096], smc_ring_pos;                // the last 4096 faulting store addresses (the report's breakdown of the hottest pages)
-static void smc_note(typeof(smc_hot_hit) h, uint32_t a)
+static uint32_t smc_note(typeof(smc_hot_hit) h, uint32_t a)    // returns a's count
 {
     int free_i = -1, min_i = 0;
-    for (int i = 0; i < 24; i++) { if (h[i].n && h[i].a == a) { h[i].n++; h[i].last = smc_note_exact; h[i].lastsize = smc_note_size; return; } if (!h[i].n && free_i < 0) free_i = i; if (h[i].n < h[min_i].n) min_i = i; }
+    for (int i = 0; i < 24; i++) { if (h[i].n && h[i].a == a) { h[i].n++; h[i].last = smc_note_exact; h[i].lastsize = smc_note_size; return h[i].n; } if (!h[i].n && free_i < 0) free_i = i; if (h[i].n < h[min_i].n) min_i = i; }
     int k = free_i >= 0 ? free_i : min_i; h[k].a = a; h[k].n = 1; h[k].last = smc_note_exact; h[k].lastsize = smc_note_size;
+    return 1;
 }
 static uint32_t smc_nd_ins[16], smc_nd_n[16], smc_nd_pc[16], smc_nd_addr;                      // the instruction words (and a host PC) of the stores that were not decoded, with counts
 static void smc_nd_note(uint32_t ins, uint32_t pc) { int fr = -1; for (int i = 0; i < 16; i++) { if (smc_nd_n[i] && smc_nd_ins[i] == ins) { smc_nd_n[i]++; return; } if (!smc_nd_n[i] && fr < 0) fr = i; } if (fr >= 0) { smc_nd_ins[fr] = ins; smc_nd_n[fr] = 1; smc_nd_pc[fr] = pc; } }
-uint32_t buffee_smc_faults, buffee_smc_hits, buffee_smc_retry, buffee_smc_flushes, buffee_smc_prot_pages;   // statistics
+uint32_t buffee_smc_faults, buffee_smc_hits, buffee_smc_retry, buffee_smc_flushes, buffee_smc_prot_pages, buffee_smc_opened, buffee_smc_refused;   // statistics
+static int smc_keep_open;                                     // the flush that is posted was asked for by smc_store opening a page: the open pages stay open through it
 extern void pjit_post_flush(void);
 uint32_t *pjit_platform_codebits(void) { return smc_lines; }
 uint32_t *pjit_platform_codeexact(void) { return smc_exact; }
@@ -596,9 +642,12 @@ static unsigned smc_nzero;
 /// The guest RAM regions of the EEPROM (bootinfo, bytes 16..31: base in MB, log2 size, flags, four times; no bootinfo: 128 MB at $08000000): each is mapped as 1 MB sections onto consecutive
 /// megabytes of the DDR from physical 0x80000000 and numbered in the tracked space. A region is rejected (and so is every later one) when it is not a power of two in 1 MB ... 512 MB, runs
 /// past 4 GB, overlaps a megabyte the platform needs or another region, does not fit into the 496 MB pool, or its tracking tables do not fit their 960 KB in PJIT's 16 MB (1 KB coarse table, 1 KB of line bits,
-/// 8 KB of group bits and 32 bytes of page bits per tracked megabyte: room for 95 megabytes). Two more tracked numbers are reserved for the MapROM megabyte and for the low RAM that
-/// bbb_map_low() gives a test. The tables are mapped at BUFFEE_TRK_VA. Regions below 16 MB are zeroed (exec probes memory there: stale contents of an earlier boot look like RAM that was in
-/// use); that and the tables' zeroing wait for smc_clear(), once this page table is the one in use.
+/// 8 KB of group bits and 3 x 32 bytes of page bits per tracked megabyte: room for 94 megabytes). Two more tracked numbers are reserved for the MapROM megabyte and for the low RAM that
+/// bbb_map_low() gives a test. The tables are mapped at BUFFEE_TRK_VA. Regions below 16 MB are zeroed when the board starts (exec probes memory there: stale contents of an earlier boot look
+/// like RAM that was in use), and the ExecBase pointer at $4 with them, so that exec starts cold instead of trusting a memory list that pointed into them (or into the RAM board they now
+/// stand in for). They are not zeroed when PJIT starts again after an Amiga reset: exec keeps ExecBase and a RAD: disk in fast RAM across a reset, and Kickstart 2.0 and later reset once to move
+/// ExecBase into autoconfig RAM it has just found (a Kipper2k's 8 MB at $200000, which a region at the same addresses stands in for). That and the tables' zeroing wait for smc_clear(), once
+/// this page table is the one in use.
 static void smc_regions_init(void)
 {
     struct { uint16_t base_mb; uint8_t l2, flags; } r[4] = { { 128, 27, 0 }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
@@ -627,7 +676,7 @@ static void smc_regions_init(void)
         int bad = 0;
         for (uint32_t i = 0; i < mb; i++) if (smc_reserved(base + i) || smc_xlat[base + i]) bad = 1;
         uint32_t nmb = ntrk + mb + 2;
-        if (bad || smc_nregion_mb + (bus ? 0 : mb) > POOL_MAX_MB || nmb * 10272u + 64u > BUFFEE_TRK_MAX) break;
+        if (bad || smc_nregion_mb + (bus ? 0 : mb) > POOL_MAX_MB || nmb * 10336u + 1088u > BUFFEE_TRK_MAX) break;
         for (uint32_t i = 0; i < mb; i++) {
             if (!bus) pagetable[base + i] = ((POOL_BASE >> 20) + smc_nregion_mb + i) << 20 | SEC_GUEST;
             else if (buffee_noswap) pagetable[base + i] &= ~DOMAIN_MASK;    // without the byte swapper: RAM that only the CPU reaches keeps the CPU's own byte order consistently (a word
@@ -646,19 +695,31 @@ static void smc_regions_init(void)
     smc_rom_idx = ntrk; smc_low_idx = ntrk + 1; smc_inv[smc_rom_idx] = 0xF; smc_inv[smc_low_idx] = 0;
     smc_nmb = ntrk + 2;
     uint32_t p = BUFFEE_TRK_VA, start = p;
+    smc_win = (uint32_t *)p;           p += 1024u;
     smc_l2 = (uint32_t (*)[256])p;     p += smc_nmb * 1024u; smc_l2n = smc_nmb;
     smc_lines = (uint32_t *)p;         p += smc_nmb * 1024u;
     smc_exact = (uint32_t *)p;         p += smc_nmb * 8192u + 64u;
+    smc_open = (uint32_t *)p;          p += smc_nmb * 32u;
+    smc_blkpg = (uint32_t *)p;         p += smc_nmb * 32u;
     smc_prot = (uint32_t *)p;          p += smc_nmb * 32u;
     trk_pa = BUFFEE_TRK_PHYS; trk_mb = BUFFEE_TRK_MB;
     for (uint32_t k = 0; k < trk_mb; k++) pagetable[(BUFFEE_TRK_VA >> 20) + k] = (trk_pa + (k << 20)) | SEC_DDR | SEC_XN;
+    pagetable[BUFFEE_SMC_WIN_VA >> 20] = trk_pa | 1u;                           // the store window: a coarse table (domain 0) whose pages smc_win_page() fills
     buffee_info("[MEM] %u MB of guest RAM regions, tracking tables %u KB (%u tracked megabytes)\n", (unsigned)smc_nregion_mb, (unsigned)((p - start) >> 10), (unsigned)smc_nmb);
 }
 static void smc_clear(void)
 {
     for (volatile uint32_t *q = (volatile uint32_t *)BUFFEE_TRK_VA; q < (volatile uint32_t *)(smc_prot + smc_nmb * 8u); q++) *q = 0;
+    for (int i = 0; i < 256; i++) smc_win_tag[i] = 1;
+    smc_keep_open = 0;
+    CP15TlbInvalidate();
+    if (*BUFFEE_MAILBOX == 1) return;                                             // a restart after an Amiga reset: the RAM keeps what it holds, as a real board's does
     for (unsigned k = 0; k < smc_nzero; k++)
         for (volatile uint32_t *q = (volatile uint32_t *)(smc_zero[k].base << 20); q < (volatile uint32_t *)((smc_zero[k].base + smc_zero[k].mb) << 20); q++) *q = 0;
+    if (smc_nzero) {                                                              // ExecBase ($4 in chip RAM) may describe memory that was just zeroed: exec starts cold
+        *(volatile uint16_t *)(BUFFEE_BUS_ALIAS | 4) = 0;
+        *(volatile uint16_t *)(BUFFEE_BUS_ALIAS | 6) = 0;
+    }
 }
 static inline int smc_ram_section(uint32_t s) { uint32_t x = smc_xlat[s]; return x && x - 1 != smc_rom_idx; }       // translated, writable memory (the MapROM megabyte is not)
 static uint32_t *smc_pte(uint32_t a)                          // the small-page descriptor of guest address a (splitting its section first), or 0 if it is not protectable
@@ -696,13 +757,27 @@ static void crumb(uint32_t tag, uint32_t a, uint32_t b) { uint32_t n = CRUMB_BAS
 #else
 #define crumb(t, a, b) ((void)0)
 #endif
-void pjit_platform_line(uint32_t start, uint32_t len) { crumb(1, start, len); smc_announce(start, len); }       // the slot router: a 128-byte line is about to be translated (its groups are marked by the fill itself)
+static inline int smc_bit(const uint32_t *m, uint32_t pg) { return (m[pg >> 5] >> (pg & 31)) & 1; }
+static int smc_open_in(uint32_t start, uint32_t end)            // does [start, end) touch an open page?
+{
+    for (uint32_t p = start & ~0xFFFu; p < end; p += 4096) { uint32_t f = smc_fold(p); if (f != ~0u && smc_bit(smc_open, f >> 12)) return 1; }
+    return 0;
+}
+int pjit_platform_line(uint32_t start, uint32_t len)            // the slot router: a 128-byte line is about to be translated (its groups are marked by the fill itself); 0 = interpret it
+{
+    crumb(1, start, len);
+    if (smc_fold(start) == ~0u || !len) return 1;
+    if (smc_open_in(start, start + len)) { buffee_smc_refused++; return 0; }
+    smc_announce(start, len);
+    return 1;
+}
 void pjit_platform_code(uint32_t start, uint32_t len)           // the block translator: [start, start + len) was read as code
 {
     crumb(2, start, len);
     if (smc_fold(start) == ~0u || !len) return;
     uint32_t e = start + len; if ((e - 1) >> 20 != start >> 20) e = (start | 0xFFFFFu) + 1;       // (stay in the same megabyte)
     for (uint32_t g = smc_fold(start) >> 4; g <= smc_fold(e - 1) >> 4; g++) smc_exact[g >> 5] |= 1u << (g & 31);
+    for (uint32_t p = start & ~0xFFFu; p < e; p += 4096) { uint32_t pg = smc_fold(p) >> 12; smc_open[pg >> 5] &= ~(1u << (pg & 31)); smc_blkpg[pg >> 5] |= 1u << (pg & 31); }
     smc_announce(start, len);
 }
 static void smc_announce(uint32_t start, uint32_t len)
@@ -722,11 +797,14 @@ void pjit_platform_flush(void)                                // every translati
     buffee_smc_flushes++;
     for (uint32_t w = 0; w < smc_nmb * 8; w++) {
         uint32_t m = smc_prot[w];
+        smc_blkpg[w] = 0;
+        if (!smc_keep_open) smc_open[w] = 0;
         if (!m) continue;
         for (int b = 0; b < 32; b++) if (m & (1u << b)) smc_set(smc_unfold((w * 32 + b) << 12), 0);
         smc_prot[w] = 0;
         for (int b = 0; b < 32; b++) if (m & (1u << b)) { uint32_t pg = w * 32 + b; smc_lines[pg] = 0; for (int k = 0; k < 8; k++) smc_exact[pg * 8 + k] = 0; }
     }
+    smc_keep_open = 0;
 }
 static inline int smc_protected(uint32_t a) { uint32_t f = smc_fold(a); return f != ~0u && (smc_prot[f >> 17] & (1u << ((f >> 12) & 31))); }
 static int smc_line_hit(uint32_t a, uint32_t n)               // does [a, a + n) overlap a translated 16-byte group?
@@ -734,22 +812,50 @@ static int smc_line_hit(uint32_t a, uint32_t n)               // does [a, a + n)
     for (uint32_t x = a & ~15u; x < a + n; x += 16) { uint32_t g = smc_fold(x); if (g == ~0u) continue; g >>= 4; if (smc_exact[g >> 5] & (1u << (g & 31))) return 1; }
     return 0;
 }
-// Performs a guest store of `size` bytes of the guest register value d (big-endian memory order) at a, with the pages it covers writable around it. Returns 1 if it overlapped
-// translated code (the flush has been posted and the pages stay writable until it runs).
+// The store window (BUFFEE_SMC_WIN_VA) shows the protected page that holds guest address a, writable, at the same offset in the megabyte: its page (a >> 12) & 255
+// holds a's page descriptor without the read-only bit, so it maps the same memory with the same attributes, and a store through it is a store to the guest's page. A
+// page that the window already shows costs nothing; another one, one descriptor and the TLB entry of that window page. The guest's own mapping never changes, so it
+// keeps its TLB entry and its protection.
+static volatile uint8_t *smc_win_page(uint32_t a)
+{
+    uint32_t k = (a >> 12) & 255, pg = a & ~0xFFFu, wa = BUFFEE_SMC_WIN_VA | (a & 0xFFFFFu);
+    if (smc_win_tag[k] != pg) {
+        smc_win[k] = *smc_pte(a) & ~0x200u;
+        __asm__ volatile ("mcr p15, 0, %0, c7, c10, 1\n dsb sy\n mcr p15, 0, %1, c8, c7, 1\n dsb sy\n isb" :: "r"(&smc_win[k]), "r"(wa & ~0xFFFu) : "memory");   // clean; TLBIMVA
+        smc_win_tag[k] = pg;
+    }
+    return (volatile uint8_t *)wa;
+}
+// Performs a guest store of `size` bytes of the guest register value d (big-endian memory order) at a, through the store window where a page is protected. Returns 1 if it
+// overlapped translated code: the flush has been posted, and the pages are left writable until it runs.
+// A page that has taken a multiple of SMC_OPEN_FAULTS faults (smc_hot_page counts them) and has none of its code in a block is opened: the flush posted for it drops its translations and
+// protection, and until a later flush the slot router interprets its code (pjit_platform_line refuses its lines). Its stores then cost nothing. This is for data
+// at the end of one hunk on the page where the next hunk's code starts, which is cold there (a program's start-up code); a page whose code is hot enough for a
+// block keeps its protection, and a block that reads code on an open page closes it.
+#define SMC_OPEN_FAULTS 1024u
 static int smc_store(uint32_t a, uint32_t d, int size)
 {
     uint32_t p0 = a & ~0xFFFu, p1 = (a + size - 1) & ~0xFFFu;
     int hit = smc_line_hit(a, size);                              // (the fill marks the group after its own: an instruction's extension words are covered)
     int ro0 = smc_protected(p0), ro1 = p1 != p0 && smc_protected(p1);
-    if (ro0) smc_set(p0, 0);
-    if (ro1) smc_set(p1, 0);
-    if (size == 4) { volatile uint16_t *p = (volatile uint16_t *)a; p[0] = __builtin_bswap16(d >> 16); p[1] = __builtin_bswap16(d); }
-    else if (size == 2) *(volatile uint16_t *)a = __builtin_bswap16(d);
-    else *(volatile uint8_t *)a = (uint8_t)d;
+    volatile uint8_t *w0 = ro0 ? smc_win_page(a) : (volatile uint8_t *)a;
+    if (size == 4) {                                              // (a long at a 2-aligned address may cross into the next page)
+        volatile uint8_t *w1 = (a + 2) >> 12 == a >> 12 ? w0 + 2 : ro1 ? smc_win_page(a + 2) : (volatile uint8_t *)(a + 2);
+        *(volatile uint16_t *)w0 = __builtin_bswap16(d >> 16); *(volatile uint16_t *)w1 = __builtin_bswap16(d);
+    }
+    else if (size == 2) *(volatile uint16_t *)w0 = __builtin_bswap16(d);
+    else *w0 = (uint8_t)d;
     __asm__ volatile ("dsb sy" ::: "memory");
-    smc_note_exact = a; smc_note_size = size; smc_note(smc_hot_page, a & ~0xFFFu); smc_ring[smc_ring_pos++ & 4095] = a;
-    if (hit) { buffee_smc_hits++; smc_note(smc_hot_hit, a & ~127u); pjit_post_flush(); }
-    else { if (ro0) smc_set(p0, 1); if (ro1) smc_set(p1, 1); }
+    smc_note_exact = a; smc_note_size = size; uint32_t n = smc_note(smc_hot_page, p0); smc_ring[smc_ring_pos++ & 4095] = a;
+    if (hit) { buffee_smc_hits++; smc_note(smc_hot_hit, a & ~127u); if (ro0) smc_set(p0, 0); if (ro1) smc_set(p1, 0); smc_keep_open = 0; pjit_post_flush(); }
+    else if (ro0 && !(n & (SMC_OPEN_FAULTS - 1))) {
+        uint32_t pg = smc_fold(p0) >> 12;
+        if (!smc_bit(smc_blkpg, pg) && !smc_bit(smc_open, pg)) {
+            smc_open[pg >> 5] |= 1u << (pg & 31); buffee_smc_opened++;
+            if (!*(volatile uint32_t *)&cpu_state.flush_req) smc_keep_open = 1;
+            pjit_post_flush();
+        }
+    }
     return hit;
 }
 static int buffee_smc_fault(uint32_t *f, uint32_t dfsr, uint32_t dfar);
@@ -775,7 +881,7 @@ static void smc_page_detail(uint32_t pg)
     }
     printf("\n");
 }
-void buffee_smc_report(void) { printf("SMC: %u write faults in protected pages (%u hit translated code, %u not decoded), %u flushes, %u pages protected so far, %u coarse tables\n", (unsigned)buffee_smc_faults, (unsigned)buffee_smc_hits, (unsigned)buffee_smc_retry, (unsigned)buffee_smc_flushes, (unsigned)buffee_smc_prot_pages, smc_l2used); 
+void buffee_smc_report(void) { printf("SMC: %u write faults in protected pages (%u hit translated code, %u not decoded), %u flushes, %u pages protected so far, %u coarse tables; %u pages opened (lines interpreted %u times)\n", (unsigned)buffee_smc_faults, (unsigned)buffee_smc_hits, (unsigned)buffee_smc_retry, (unsigned)buffee_smc_flushes, (unsigned)buffee_smc_prot_pages, smc_l2used, (unsigned)buffee_smc_opened, (unsigned)buffee_smc_refused); 
     for (int pass = 0; pass < 2; pass++) { typeof(smc_hot_hit) *h = pass ? &smc_hot_page : &smc_hot_hit; printf("SMC top %s:", pass ? "pages" : "hit lines");
         for (int r = 0; r < 6; r++) { int b = 0; for (int i = 1; i < 24; i++) if ((*h)[i].n > (*h)[b].n) b = i; if (!(*h)[b].n) break; printf(" %06X x%u (last write %06X size %u)", (unsigned)(*h)[b].a, (unsigned)(*h)[b].n, (unsigned)(*h)[b].last, (unsigned)(*h)[b].lastsize); if (!pass && r < 3) { printf("\n   mem:"); for (uint32_t k = 0; k < 64; k += 2) printf(" %04X", __builtin_bswap16(*(volatile uint16_t *)((*h)[b].a + k))); printf("\n"); } if (pass && r < 2) smc_page_detail((*h)[b].a); (*h)[b].n = 0; } printf("\n"); }
     printf("SMC retried stores: %u address not decoded; undecoded forms (instruction word x count @ host pc):", (unsigned)smc_nd_addr);
@@ -806,13 +912,16 @@ static int buffee_guest_abort(uint32_t *f, uint32_t spsr, uint32_t dfsr, uint32_
     if (hpc - (uint32_t)pjit_exc_begin < (uint32_t)(pjit_exc_end - pjit_exc_begin)) return 0;     // a fault while delivering one
     int addr = (dfsr & 0x40F) == 1;                                           // alignment fault = an odd word / long access
     uint32_t base = (uint32_t)cpu->cache_data, off = hpc - base, lr = f[1], pc = 0;
-    if (off >= DR_CACHE_BYTES) { off = ((lr + 15) & ~15u) - base; off = off < DR_CACHE_BYTES ? off : ~0u; pc = off == ~0u ? 0 : 1; }
+    if (off >= DR_CACHE_BYTES) { off = ((lr + DR_SLOT_BYTES - 1) & ~(DR_SLOT_BYTES - 1u)) - base; off = off < DR_CACHE_BYTES ? off : ~0u; pc = off == ~0u ? 0 : 1; }
     else pc = 2;
     if (pc) {                                                                 // a slot, or a shared body called from one
         uint32_t tag = cpu->tags[off >> DR_HL_SHIFT];
         if (tag == 0xFFFF) pc = 0;
-        else { uint32_t g = (off >> 3) | (tag << DR_TAG_SHIFT); pc = (pc == 2) ? (g & ~1u) + 2 : g; cpu->ipc = __builtin_bswap32(pc); }
+        else { uint32_t g = (off >> DR_G2H_SHIFT) | (tag << DR_TAG_SHIFT); pc = (pc == 2) ? (g & ~1u) + 2 : g; cpu->ipc = __builtin_bswap32(pc); }
     }
+    extern const char pjit_blk_gvec[], pjit_blk_gvec_end[];
+    if (hpc - pjit_blk.bc.ring <= pjit_blk.bc.mask || hpc - (uint32_t)pjit_blk_gvec < (uint32_t)(pjit_blk_gvec_end - pjit_blk_gvec))
+        pjit_set_dn(0, f[2 + 4]);                                             // block code keeps D0 in r4 (pjit/blk.s), and so does a guard reading a vector
     cpu->spill[7] = 1;                                                        // 'cpu->ipc holds the PC' for the exception entry
     buffee_abort_last_pc = __builtin_bswap32(cpu->ipc); buffee_abort_last_addr = dfar;
     if (addr) buffee_abort_addr++; else buffee_abort_bus++;
@@ -1293,6 +1402,17 @@ void bbb_init(void)
         uint32_t v; __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(v));
         v &= ~2u; __asm__ volatile ("mcr p15, 0, %0, c1, c0, 0\n isb" : : "r"(v));
     }
+#ifdef L2_LOCK_WAYS
+    {   // the cache study: the L2's ways 0..L2_LOCK_WAYS-1 locked against allocation, then emptied, so the L2 holds (8 - L2_LOCK_WAYS) / 8 of its 256 KB
+        uint32_t m = (1u << L2_LOCK_WAYS) - 1, back;
+        __asm__ volatile ("mcr p15, 1, %0, c9, c0, 0\n isb" :: "r"(m));
+        CP15DCacheCleanFlush();
+        __asm__ volatile ("mrc p15, 1, %0, c9, c0, 0" : "=r"(back));
+        printf("[L2] lockdown register %02X: %u of 8 ways in use\n", (unsigned)back, 8u - (unsigned)__builtin_popcount(back & 0xFF));
+    }
+#else
+    __asm__ volatile ("mcr p15, 1, %0, c9, c0, 0\n isb" :: "r"(0));   // every L2 way in use: the lockdown register outlives a payload (the bootloader starts the next without a reset)
+#endif
     static const uint8_t ev[4] = { PMU_INSTR, PMU_BR_MISPRED, PMU_L1D_MISS, PMU_L1I_MISS };
     bbb_pmu_start(ev);
     buffee_info("[BUFFEE] up: SCTLR=%08X, IPL level %u\n", ({ uint32_t v; __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(v)); v; }), buffee_ipl());
@@ -1301,6 +1421,14 @@ void bbb_init(void)
 /// The ESC / exit report of a payload that ran a guest: what the guest and the Amiga were doing (a bare test payload has no guest state to report).
 static void buffee_report(void)
 {
+#ifdef PMU_CACHE
+    pmu_accumulate();
+    {   uint32_t actlr, l2aux; __asm__ volatile("mrc p15, 0, %0, c1, c0, 1" : "=r"(actlr)); __asm__ volatile("mrc p15, 1, %0, c9, c0, 2" : "=r"(l2aux));
+        printf("PMU: ACTLR %08X (bit 1: the L2 on), L2 auxiliary control %08X\n", (unsigned)actlr, (unsigned)l2aux); }
+    printf("PMU: since the start, in thousands: cycles %u", (unsigned)(pmu_sum[4] / 1000));
+    for (int n = 0; n < 4; n++) if (n != 1 || !sample_period) printf(", %s %u", pmu_cache_name[PMU_CACHE - 1][n], (unsigned)(pmu_sum[n] / 1000));   // (counter 1 drives the sampler)
+    printf("\n");
+#endif
     buffee_smc_report();
     printf("LIVE: %u exceptions delivered in total, guest PC at the ESC interrupt %08X (host PC %08X)\n", (unsigned)pjit_dlog_count, (unsigned)guest_pc_of(buffee_irq_pc), (unsigned)buffee_irq_pc);
     printf("REGS:"); for (int i = 0; i < 8; i++) printf(" D%d=%08X", i, (unsigned)__builtin_bswap32((&cpu_state.d0)[i])); for (int i = 0; i < 8; i++) printf(" A%d=%08X", i, (unsigned)__builtin_bswap32((&cpu_state.a0)[i])); printf("\n");   // (through the arena, not r5: a payload that never started a guest has not set r5, whatever it returns)
@@ -1349,7 +1477,7 @@ static void buffee_report(void)
                 uint32_t lr = __builtin_bswap32(pjit_trace[(i & 0xFFFF) * 2 + 1]), off = lr - (uint32_t)cpu_state.cache_data;
                 uint32_t tag = off < DR_CACHE_BYTES ? cpu_state.tags[off >> DR_HL_SHIFT] : 0xFFFF;
                 printf(" >%06X(lr %08X", (unsigned)(raw & 0xFFFFFF), (unsigned)lr);        // the caller's guest address by today's tags (the line may have changed hands since)
-                if (tag != 0xFFFF) printf(" ~%06X", (unsigned)(((off >> 3) | (tag << DR_TAG_SHIFT)) & 0xFFFFFF));
+                if (tag != 0xFFFF) printf(" ~%06X", (unsigned)(((off >> DR_G2H_SHIFT) | (tag << DR_TAG_SHIFT)) & 0xFFFFFF));
                 printf(")");
             } else printf(" %06X:%04X", (unsigned)TR_PC(i), (unsigned)TR_OP(i));
         }
@@ -1466,7 +1594,13 @@ static void buffee_report(void)
                (unsigned)prof_other, (unsigned)prof_slot, (unsigned)prof_blk);
         for (k = 0; k < 17; k++) if (prof_mb[k]) printf(" %X:%u", k, (unsigned)prof_mb[k]);
         printf("; host PCs outside the caches:");
-        for (k = 0; k < 8; k++) if (prof_top[k].n) printf(" %08X x%u", (unsigned)prof_top[k].pc, (unsigned)prof_top[k].n);
+        for (unsigned i = 0; i < PROF_TOP; i++) {                     // (most first)
+            unsigned b = 0;
+            for (k = 1; k < PROF_TOP; k++) if (prof_top[k].n > prof_top[b].n) b = k;
+            if (!prof_top[b].n) break;
+            printf(" %08X x%u", (unsigned)prof_top[b].pc, (unsigned)prof_top[b].n);
+            prof_top[b].n = 0;
+        }
         printf("\n");
     }
 #ifdef FREEZEWATCH
@@ -1483,13 +1617,43 @@ static void buffee_report(void)
     for (uint32_t k = 0; k < 8; k++) if (fw_top[k].n) printf(" %08X x%u", (unsigned)fw_top[k].pc, (unsigned)fw_top[k].n);
     printf("\n");
 #endif
-#ifdef PJIT_TIER
     {
 
-        printf("TIER: blocks translated %u, tier builds %u rebuilds %u, promotions refused for now %u, router %u, interpret-one %u\n", (unsigned)pjit_blk.n_translated,
-               (unsigned)pjit_blk.tier_builds, (unsigned)pjit_blk.tier_rebuilds, (unsigned)pjit_blk.tier_pause, (unsigned)pjit_blk.n_route, (unsigned)pjit_blk.n_one);
+        printf("TIER: blocks translated %u, tier builds %u rebuilds %u, promotions refused for now %u, router %u, interpret-one %u; short branches predicated %u, not %u\n",
+               (unsigned)pjit_blk.n_translated, (unsigned)pjit_blk.tier_builds, (unsigned)pjit_blk.tier_rebuilds, (unsigned)pjit_blk.tier_pause, (unsigned)pjit_blk.n_route,
+               (unsigned)pjit_blk.n_one, (unsigned)pjit_blk.n_pred, (unsigned)pjit_blk.n_pred_no);
+    }
+#ifdef FILLSTAT
+    {
+        // per instruction filled: n guest words, w ARM words of its slots that are not NOPs. In 2n words a span holds w <= 2n; a longer one keeps 2n - 1 words in place,
+        // a `b` to an overflow area that holds the rest and a `b` back: 2n + (w - 2n + 2) words.
+        extern uint32_t pjit_fillstat[6][32];
+        uint32_t total = 0, fits = 0, now = 0, dense = 0, used = 0;
+
+        printf("FILLSTAT: instructions filled by guest words (n) and ARM words that are not padding (w)\n");
+        for (uint32_t n = 1; n <= 5; n++) {
+            uint32_t row = 0;
+            for (uint32_t w = 0; w < 32; w++) row += pjit_fillstat[n][w];
+            if (!row) continue;
+            printf("  n=%u%s: %u, w =", (unsigned)n, n == 5 ? "+" : "", (unsigned)row);
+            for (uint32_t w = 0; w < 32; w++)
+                if (pjit_fillstat[n][w]) printf(" %u:%u", (unsigned)w, (unsigned)pjit_fillstat[n][w]);
+            printf("\n");
+            for (uint32_t w = 0; w < 32; w++) {
+                uint32_t c = pjit_fillstat[n][w];
+                total += c;
+                used += c * w;
+                now += c * (DR_SLOT_BYTES / 4) * n;
+                if (w <= 2 * n) fits += c, dense += c * 2 * n;
+                else dense += c * (w + 2);
+            }
+        }
+        if (total)
+            printf("FILLSTAT: %u instructions, %u (%u%%) fit 2 words per halfword; %u words of code, %u words of slots now, %u with 2-word slots and overflow (%u%%)\n",
+                   (unsigned)total, (unsigned)fits, (unsigned)(fits * 100u / total), (unsigned)used, (unsigned)now, (unsigned)dense, (unsigned)(dense * 100u / now));
     }
 #endif
+    printf("SLOTS: 2-word; %u instructions placed, %u longer than their span (interpreted, the last %04X)\n", (unsigned)pjit_place.fit, (unsigned)pjit_place.interp, (unsigned)pjit_place.op);
     printf("LINKS: %u direct links written, %u lines evicted by another address, %u lines invalidated with them (they held links), %u lines hold links now\n",
            (unsigned)pjit_arena.links.made, (unsigned)pjit_arena.links.evictions, (unsigned)pjit_arena.links.invalidated, (unsigned)pjit_arena.links.count);
     if (buffee_noswap) {

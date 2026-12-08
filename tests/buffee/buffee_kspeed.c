@@ -194,7 +194,7 @@ static void dump_cnt(uint32_t g)
 }
 static void dump_slots(uint32_t g, int n)
 {
-    volatile uint32_t *p = (volatile uint32_t *)((uint8_t *)cpu->cache_data + ((g & 0x7FFFFu) << 3));
+    volatile uint32_t *p = (volatile uint32_t *)PJIT_SLOT_OF(g);
     for (int k = 0; k < n; k++) { printf("SLOT %06X:", (unsigned)(g + 2 * k)); for (int i = 0; i < 4; i++) printf(" %08X", (unsigned)p[4 * k + i]); printf("\n"); }
 }
 static void shapes(uint32_t where)

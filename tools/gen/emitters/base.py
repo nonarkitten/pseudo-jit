@@ -2,18 +2,9 @@
 
 import os
 
-# PJIT_X_LAZY=1 (make X_LAZY=1): ADD / SUB / NEG / ADDQ / SUBQ / shifts do not copy C into X.
-# X is then only right where something
-# wrote it explicitly (ADDX / SUBX / NEGX and their results, ROXL / ROXR, MOVE to CCR / SR, ...): code that
-# needs X after an intervening
-# MOVE, CMP or logical op (multi-precision loops with a CMPA in them, say) gets a stale X. It is a speed /
-# exactness trade, off by default;
-# tests/bbb/bbb_dhrystone.c measured the save at 8% of Dhrystone and half of a SUBQ / BNE loop on the Cortex-A8.
-X_LAZY = os.environ.get("PJIT_X_LAZY", "0") == "1"
-
-# PJIT_PIN_D0=1 (make PIN_D0=1): D0 lives in r4 in every mode and every tier (like A0-A7 in r6-r13); cpu->d0
-# is only written when the state is parked (exceptions, helpers, C).
-PIN_D0 = os.environ.get("PJIT_PIN_D0", "1") == "1"
+# PJIT_D0_R4=1: the sequences for block code, which keeps D0 in r4 (like A0-A7 in r6-r13; mk/gen.mk sets it for btables.py). Otherwise D0 is in cpu_t
+# like D1-D7, as the interpreter and the slots have it.
+D0_R4 = os.environ.get("PJIT_D0_R4", "0") == "1"
 
 # Buffee: the 68K function-code line FC2 (supervisor) is a GPIO (GPIO2_10 = LCD_DATA4) that every SR write
 # updates (see _fc_sync); FC1 (IACK) is GPIO2_9, FC0 is tied high on the board

@@ -7,7 +7,7 @@
 # ======================================================================================================================================
 
 BBB_INCLUDES = $(INCLUDES) -Iplatform/beaglebone -Iplatform/buffee -Igolden
-BBB_CFLAGS   = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -O1 -g -Wall $(BBB_INCLUDES) $(CORE_DEFS) $(BLK_CEXTRA) $(EXTRA_CFLAGS) \
+BBB_CFLAGS   = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -O1 -g -Wall $(BBB_INCLUDES) $(BLK_CEXTRA) $(EXTRA_CFLAGS) \
                $(if $(findstring PJIT_ITRACE,$(ASX))$(findstring PJIT_RTRACE,$(ASX)),-DTRACE_RING)    # (the 512 KB trace ring only where something writes it)
 BBB_ASFLAGS  = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -Iplatform/beaglebone -Iplatform/buffee -I$(GEN) \
                -Wa,--defsym,PJIT_A8=1 -Wa,--defsym,PJIT_A8_HZ=1000000000 $(CORE_ASM) $(BUFFEE_ASM) $(BBB_ASEXTRA) $(ASX)
@@ -42,7 +42,7 @@ $(BO)/btables.o: $(GEN)/btables.s $(BBB_STAMP)
 # the order below is the link order (it decides where code lands, so it is kept stable)
 BBB_CORE_OBJS = $(patsubst %.c,$(BO)/%.o,$(PJIT_C_SRCS)) $(patsubst %.s,$(BO)/%.o,$(PJIT_S_SRCS)) \
                 $(BO)/platform/pjit_libc.o $(BO)/platform/mmu_stub.o $(BO)/platform/arm_cache.o $(BO)/platform/cp15.o $(BO)/platform/mem_be.o
-BBB_TABLE_OBJS = $(BO)/tables.o $(if $(HAS_BLOCKS),$(BO)/btables.o)
+BBB_TABLE_OBJS = $(BO)/tables.o $(BO)/btables.o
 BBB_OBJS    = $(BBB_CORE_OBJS) $(BO)/platform/beaglebone/boot.o $(BO)/platform/beaglebone/bbb.o $(BBB_TABLE_OBJS)
 # the control page (platform/buffee/control.c): the bootloader's own flash, EEPROM and settings code built into the payload, its registers where the payload maps them
 BUFFEE_BL_SRCS = bootloader/hal/flash.c bootloader/hal/i2c0.c bootloader/hal/config.c bootloader/hal/dmtimer.c bootloader/src/store.c bootloader/src/settings_set.c
@@ -59,7 +59,7 @@ $(BO)/platform/buffee/control.o: platform/buffee/control.c platform/buffee/contr
 	$(CC) $(BBB_CFLAGS) -Ibootloader/inc -Ibootloader/src -MMD -MP -c $< -o $@
 BUFFEE_OBJS = $(BBB_CORE_OBJS) $(BBB_TABLE_OBJS) $(BO)/platform/buffee/buffee.o $(BO)/platform/buffee/boot.o $(BO)/platform/buffee/control.o $(BUFFEE_BL_OBJS)
 
-# ONBUFFEE=1: the BeagleBone benchmarks (tests/bbb) linked with the Buffee board layer instead, to run on a Buffee (make ONBUFFEE=1 VARIANT=onbuffee bundle-bbb_dhrystone)
+# ONBUFFEE=1: the BeagleBone benchmarks (tests/bbb) linked with the Buffee board layer instead, to run on a Buffee (make ONBUFFEE=1 VARIANT=onbuffee build/onbuffee/buffee/bbb_dhrystone.lzt)
 ifeq ($(ONBUFFEE),1)
 BBB_OBJS    = $(BUFFEE_OBJS) $(BO)/platform/buffee/onbuffee.o
 BBB_LD      = platform/buffee/bench_dram.ld
@@ -71,8 +71,8 @@ endif
 # ---- BeagleBone images -----------------------------------------------------------------------------------------------------------
 # `make bbb-bbb_dhrystone` -> $(BBB)/bbb_dhrystone.bin; U-Boot loads it at 0x82000000 and runs it (tools/bbb/run.py, platform/beaglebone/README.md).
 # Everything is built for -mcpu=cortex-a8: QEMU's A15 would accept a udiv the board cannot execute.
-BBB_TESTS = bbb_dhrystone bbb_bogomips bbb_micro bbb_branch bbb_opcost bbb_tinybasic bbb_cadence bbb_wcet bbb_claimcost bbb_window bbb_bcache \
-	bbb_mispred bbb_tbsample bbb_tbcycles bbb_blocks bbb_blocks_cf bbb_blocks_sched bbb_dhcycles bbb_irq bbb_chain bbb_chain_prof bbb_lzt bbb_firstop
+BBB_TESTS = bbb_dhrystone bbb_bogomips bbb_micro bbb_branch bbb_opcost bbb_tinybasic bbb_cadence bbb_wcet bbb_claimcost bbb_bcache \
+	bbb_mispred bbb_tbsample bbb_tbcycles bbb_blocks bbb_blocks_cf bbb_blocks_sched bbb_dhcycles bbb_irq bbb_chain bbb_chain_prof bbb_lzt bbb_firstop bbb_callmix bbb_libcall bbb_sram bbb_fabric bbb_stream
 # the bundles of all the benchmarks: make ONBUFFEE=1 VARIANT=onbuffee onbuffee-all, then tools/buffee/run_bench.py build/onbuffee/buffee (after the list: make expands a prerequisite list where it reads it)
 onbuffee-all: $(patsubst %,$(BUNDLES)/%.lzt,$(BBB_TESTS))
 
@@ -83,9 +83,9 @@ $(BBB)/%.bin: $(BBB)/%.elf
 	$(OBJCOPY) -O binary $< $@
 
 # bbb_lzt decodes a bundle of the real tables. The bundle is packed here from the tables of another image of the same build (660 KB of C: made when wanted,
-# never kept in the tree); a build without the block runtime packs without the block translator's tables.
+# never kept in the tree).
 $(BBB)/lzt_bundle.h: $(BBB)/bbb_dhrystone.elf tools/pack/lzt_elf.py tools/pack/lzt.py
-	python3 tools/pack/lzt_elf.py $< $(BBB)/lzt_bundle.lzt --rel $(if $(HAS_BLOCKS),,--interp) --header $@
+	python3 tools/pack/lzt_elf.py $< $(BBB)/lzt_bundle.lzt --rel --header $@
 $(BO)/tests/bbb_lzt.o: $(BBB)/lzt_bundle.h
 $(BO)/tests/bbb_lzt.o: BBB_CFLAGS += -I$(BBB)
 

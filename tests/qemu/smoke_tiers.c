@@ -1,13 +1,11 @@
 /// @file smoke_tiers.c
 /// @brief One small 68000 program (sum four words with ADD.W (A0)+ / DBRA, store the sum, STOP) run in every tier the build has: interpreted, then out of the slot cache
-///        (tiered and slot builds) or as blocks (BLK=1, or a tiered build with TIER_T=1), each cold (the translation included) and warm. Prints the ARM instructions each
+///        or as blocks (TIER_T=1), each cold (the translation included) and warm. Prints the ARM instructions each
 ///        run retired (the PMU's INST_RETIRED: QEMU must run with `-icount shift=0`, as tools/study/tiers.py runs it) and the host code the cache holds afterwards, as words that
 ///        tools/study/tiers.py disassembles. Then the same for a program that is only the STOP (what entering and leaving pjit_run costs). `tiers_mark(n)` is called between the runs so that an instruction trace can be cut into them.
 #include <stdint.h>
 #include "pjit.h"
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 #include "blk.h"
-#endif
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -92,28 +90,20 @@ int main(void)
     run("interpreted, second", 0xFFFFFFFFu, 12);
 
     pjit_cache_flush();
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t c0 = pjit_blk.bc.cursor, t0 = pjit_blk.n_translated;
-#endif
     run("cached, first", XLAT_FROM_DEFAULT, 20);
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     uint32_t c1 = pjit_blk.bc.cursor, t1 = pjit_blk.n_translated;
-#endif
     run("cached, second", XLAT_FROM_DEFAULT, 22);
     run("cached, third", XLAT_FROM_DEFAULT, 24);
     run_at(base, "STOP alone, interpreted", 0xFFFFFFFFu, 30);
     run_at(base, "STOP alone, cached", XLAT_FROM_DEFAULT, 32);
     run_at(base, "STOP alone, cached", XLAT_FROM_DEFAULT, 34);
 
-#if !defined(PJIT_BLK) || defined(PJIT_TIER)
     { const uint8_t *h = (const uint8_t *)cpu->cache_data + (((uint32_t)prog & ((1u << DR_TAG_SHIFT) - 1)) << 3);
       printf("[TIERS] slots of the program (16 bytes per guest halfword) at %08X\n", (unsigned)(uint32_t)h);
       dump("SLOT", (const uint32_t *)h, (const uint32_t *)(h + PROG_BYTES * 8)); }
-#endif
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
     printf("[TIERS] blocks translated by the first cached run: %u (ring bytes %u)\n", (unsigned)(t1 - t0), (unsigned)(c1 - c0));
     if (c1 != c0) { const uint32_t *r = (const uint32_t *)pjit_blk.bc.ring; dump("BLOCK", r + ((c0 & pjit_blk.bc.mask) >> 2), r + ((c1 & pjit_blk.bc.mask) >> 2)); }
-#endif
     printf(failures ? "FAIL\n" : "PASS\n");
     qemu_exit();
     return failures != 0;

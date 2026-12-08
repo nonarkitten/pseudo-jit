@@ -1,6 +1,6 @@
 /// @file smoke_loops.c
-/// @brief Loop compaction (pjit_fill, compact_try): small loops -- DBF, Bcc and BRA closing, an internal forward branch, a break, nested loops, string copy and compare -- run
-///        interpretively and out of the DR cache (which turns the loops into blocks after their first trip), registers and memory compared; the number of blocks made is shown.
+/// @brief Small loops -- DBF, Bcc and BRA closing, an internal forward branch, a break, nested loops, string copy and compare -- run
+///        interpretively and translated, registers and memory compared.
 #include <stdint.h>
 #include "pjit.h"
 #include "mem_be.h"
@@ -30,7 +30,7 @@ static const prog_t progs[] = {
     { "ADD.W (A0)+,D1 ; DBF",                    { 0x7200, 0x303C, 0x0007, 0xD258, 0x51C8, 0xFFFC, T }, 7, "pattern" },
     { "MULU in a loop",                          { 0x7005, 0x7201, 0xC2C0, 0x5380, 0x66FA, T }, 6, "" },
     { "LSL.L #2 ; EOR ; DBF",                    { 0x303C, 0x0009, 0x7201, 0xE589, 0xB380, 0x51C8, 0xFFF8, T }, 8, "" },
-    { "BSR inside the loop (not compacted)",     { 0x700B, 0x6104, 0x5380, 0x66FA, T, 0x5281, 0x4E75 }, 7, "" },
+    { "BSR inside the loop",     { 0x700B, 0x6104, 0x5380, 0x66FA, T, 0x5281, 0x4E75 }, 7, "" },
 };
 
 typedef struct { uint32_t d[8], a[8], sr; uint8_t mem0[256], mem1[256]; } state_t;
@@ -57,14 +57,13 @@ static void run(const prog_t *p, int slot, state_t *s, uint32_t thr)
 
 int main(void)
 {
-    printf("=== PJIT smoke test: loop compaction ===\n");
+    printf("=== PJIT smoke test: small loops ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     cpu->trap_exit_mask = 0x8000;
     emit_opcode_table();
     for (unsigned k = 0; k < sizeof(progs) / sizeof(progs[0]); k++) {
         static state_t a, b;
         run(&progs[k], k, &a, 0xFFFFFFFFu);
-        uint32_t made0 = pjit_arena.comp[127];
         run(&progs[k], k, &b, XLAT_FROM_DEFAULT);
         int bad = 0;
         for (int i = 0; i < 8; i++) { if (a.d[i] != b.d[i]) { printf("[TEST] %s: D%d interp %08X cached %08X FAIL\n", progs[k].name, i, a.d[i], b.d[i]); bad = 1; }
@@ -73,11 +72,8 @@ int main(void)
         if (a.sr != b.sr) { printf("[TEST] %s: CCR interp %02X cached %02X FAIL\n", progs[k].name, a.sr, b.sr); bad = 1; }
         for (int i = 0; i < 256; i++) if (a.mem0[i] != b.mem0[i] || a.mem1[i] != b.mem1[i]) { printf("[TEST] %s: memory differs at %d FAIL\n", progs[k].name, i); bad = 1; break; }
         failures += bad;
-        printf("[DBG] last c_words failure site %u\n", (unsigned)pjit_arena.comp[118]); pjit_arena.comp[118] = 0;
-        if (pjit_arena.comp[127] != made0) { const uint32_t *blk = (const uint32_t *)pjit_arena.comp[1]; const uint32_t *end = (const uint32_t *)pjit_arena.comp[123]; printf("[BLOCK] %s:", progs[k].name); for (const uint32_t *q = blk; q < end; q++) printf(" %08X", (unsigned)*q); printf("\n"); }
-        printf("[LOOP] %-46s %s: %u block(s) made\n", progs[k].name, bad ? "FAIL" : "ok  ", (unsigned)(pjit_arena.comp[127] - made0));
+        printf("[LOOP] %-46s %s\n", progs[k].name, bad ? "FAIL" : "ok");
     }
-    printf("[TOTAL] %u blocks made\n", (unsigned)pjit_arena.comp[127]);
     printf(failures ? "FAIL\n" : "PASS\n");
     qemu_exit();
     return failures != 0;

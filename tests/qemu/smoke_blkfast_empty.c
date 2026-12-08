@@ -6,7 +6,6 @@
 #include "pjit.h"
 #include "blk.h"
 
-#if defined(PJIT_BLK) || defined(PJIT_TIER)
 extern void emit_opcode_table(void), pjit_post_flush(void);
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 static int check(const char *when)
@@ -30,10 +29,3 @@ int main(void)
     printf("%s\n", bad ? "FAIL" : "PASS");
     return 0;
 }
-#else
-int main(void)
-{
-    printf("=== PJIT smoke test: empty entries of the block fast table ===\nno block runtime in this build: nothing to check\nPASS\n");
-    return 0;
-}
-#endif

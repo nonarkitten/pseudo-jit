@@ -25,12 +25,9 @@ typedef enum {
     EXT_COUNT
 } ext_t;
 
-// The flat opcode -> extension-mode table of ext_table.c (maintained by hand; see the header of that file).
-extern const uint8_t pjit_ext_table[65536];
-
-/// @brief Extension-word modes for an opcode, packed (src << 4) | dst.
+/// @brief Extension-word modes for an opcode, packed (src << 4) | dst: the arena's table (pjit/ext_table.c, written into the arena by tools/gen/maketables.py).
 static uint8_t get_ext(uint16_t opcode) {
-    return pjit_ext_table[opcode];
+    return pjit_arena.ext[opcode];
 }
 
 /// @brief How many 68K words (the opcode and its extension words) `opcode`
