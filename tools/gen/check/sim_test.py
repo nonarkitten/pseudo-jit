@@ -354,6 +354,7 @@ UNDEFINED = {
 }
 
 
+
 def same(ref, t, name, usp):
     """Does the model's result `ref` match `t` = (d, a, full SR, area) and the user stack pointer `usp`?
     Undefined CCR bits are not compared.

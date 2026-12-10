@@ -47,6 +47,7 @@ MEMORY
     OCRAM : ORIGIN = 0x402F0400, LENGTH = 0x1FC00
 }
 
+
 SECTIONS
 {
     .text : {

@@ -5,57 +5,50 @@
 #include "pjit_libc.h"
 #include <stdint.h>
 
-void *memcpy(void *dst, const void *src, size_t n)
-{
+void *memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
     while (n--) *d++ = *s++;
     return dst;
 }
 
-void *memset(void *dst, int c, size_t n)
-{
+void *memset(void *dst, int c, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     while (n--) *d++ = (uint8_t)c;
     return dst;
 }
 
-int memcmp(const void *a, const void *b, size_t n)
-{
+int memcmp(const void *a, const void *b, size_t n) {
     const uint8_t *pa = (const uint8_t *)a, *pb = (const uint8_t *)b;
     while (n--) {
         if (*pa != *pb) return (int)*pa - (int)*pb;
-        pa++; pb++;
+        pa++;
+        pb++;
     }
     return 0;
 }
 
-void bzero(void *dst, size_t n)
-{
+void bzero(void *dst, size_t n) {
     memset(dst, 0, n);
 }
 
-size_t strlen(const char *s)
-{
+size_t strlen(const char *s) {
     size_t n = 0;
     while (s[n]) n++;
     return n;
 }
 
-char *strstr(const char *haystack, const char *needle)
-{
+char *strstr(const char *haystack, const char *needle) {
     size_t nlen = strlen(needle);
     if (nlen == 0) return (char *)haystack;
-    for (; *haystack; haystack++) {
+    for (; *haystack; haystack++)
         if (memcmp(haystack, needle, nlen) == 0) return (char *)haystack;
-    }
     return NULL;
 }
 
-char *strcpy(char *dst, const char *src)
-{
+char *strcpy(char *dst, const char *src) {
     char *d = dst;
-    while ((*d++ = *src++) != '\0') { }
+    while ((*d++ = *src++) != '\0') {}
     return dst;
 }
 
@@ -64,21 +57,19 @@ char *strcpy(char *dst, const char *src)
  * platform console has been wired up yet. Real targets provide a strong
  * definition (platform/qemu_virt/console_uart.c, platform/beaglebone/bbb.c, platform/buffee/buffee.c).
  */
-__attribute__((weak)) void pjit_console_putc(char c)
-{
+__attribute__((weak)) void pjit_console_putc(char c) {
     (void)c;
 }
 
 /* ---- minimal printf/sprintf core ------------------------------------- */
 
 struct sink {
-    char   *buf;      /* NULL => write via pjit_console_putc() instead */
-    size_t  cap;      /* buffer capacity, including the NUL terminator */
-    size_t  written;  /* characters produced so far (like real *printf) */
+    char *buf;      /* NULL => write via pjit_console_putc() instead */
+    size_t cap;     /* buffer capacity, including the NUL terminator */
+    size_t written; /* characters produced so far (like real *printf) */
 };
 
-static void sink_putc(struct sink *s, char c)
-{
+static void sink_putc(struct sink *s, char c) {
     if (s->buf) {
         if (s->written + 1 < s->cap) s->buf[s->written] = c;
     } else {
@@ -87,22 +78,18 @@ static void sink_putc(struct sink *s, char c)
     s->written++;
 }
 
-static void sink_puts(struct sink *s, const char *str)
-{
+static void sink_puts(struct sink *s, const char *str) {
     while (*str) sink_putc(s, *str++);
 }
 
 /* Pads with spaces on the right up to `width`, counting from `mark`
  * (an earlier s->written snapshot) to however much has been written since. */
-static void pad_right_from(struct sink *s, size_t mark, int width)
-{
+static void pad_right_from(struct sink *s, size_t mark, int width) {
     int printed = (int)(s->written - mark);
     for (int pad = width - printed; pad > 0; pad--) sink_putc(s, ' ');
 }
 
-static void out_unsigned(struct sink *s, unsigned long v, unsigned base,
-                          int width, int zero_pad, int upper, int left_justify)
-{
+static void out_unsigned(struct sink *s, unsigned long v, unsigned base, int width, int zero_pad, int upper, int left_justify) {
     char digits[32];
     const char *set = upper ? "0123456789ABCDEF" : "0123456789abcdef";
     int n = 0;
@@ -122,8 +109,7 @@ static void out_unsigned(struct sink *s, unsigned long v, unsigned base,
     }
 }
 
-static void out_signed(struct sink *s, long v, int width, int zero_pad, int left_justify)
-{
+static void out_signed(struct sink *s, long v, int width, int zero_pad, int left_justify) {
     if (v < 0) {
         sink_putc(s, '-');
         if (width > 0) width--;
@@ -133,56 +119,36 @@ static void out_signed(struct sink *s, long v, int width, int zero_pad, int left
     }
 }
 
-/* Fixed-point float printer: good enough for PJIT's one "%0.1f%%" report. */
-static void out_float(struct sink *s, double v, int precision)
-{
-    if (v < 0) { sink_putc(s, '-'); v = -v; }
-    if (precision < 0) precision = 6;
-
-    unsigned long scale = 1;
-    for (int i = 0; i < precision; i++) scale *= 10;
-
-    unsigned long scaled = (unsigned long)(v * (double)scale + 0.5);
-    unsigned long ip = scaled / scale;
-    unsigned long fp = scaled % scale;
-
-    out_unsigned(s, ip, 10, 0, 0, 0, 0);
-    if (precision > 0) {
-        sink_putc(s, '.');
-        /* zero-pad the fractional part out to `precision` digits */
-        unsigned long p = scale / 10;
-        while (p) {
-            sink_putc(s, (char)('0' + (fp / p) % 10));
-            p /= 10;
-        }
-    }
-}
-
-static int vformat(struct sink *s, const char *fmt, va_list ap)
-{
+static int vformat(struct sink *s, const char *fmt, va_list ap) {
     while (*fmt) {
-        if (*fmt != '%') { sink_putc(s, *fmt++); continue; }
+        if (*fmt != '%') {
+            sink_putc(s, *fmt++);
+            continue;
+        }
         fmt++; /* skip '%' */
 
-        int zero_pad = 0, left_justify = 0, width = 0, precision = -1;
+        int zero_pad = 0, left_justify = 0, width = 0;
 
         /* flags: '-' (left-justify) and '0' (zero-pad) in either order */
-        for (;;) {
-            if (*fmt == '-') { left_justify = 1; fmt++; }
-            else if (*fmt == '0') { zero_pad = 1; fmt++; }
-            else break;
-        }
-        while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
-        if (*fmt == '.') {
+        for (;;)
+            if (*fmt == '-') {
+                left_justify = 1;
+                fmt++;
+            } else if (*fmt == '0') {
+                zero_pad = 1;
+                fmt++;
+            } else
+                break;
+        while (*fmt >= '0' && *fmt <= '9') {
+            width = width * 10 + (*fmt - '0');
             fmt++;
-            precision = 0;
-            while (*fmt >= '0' && *fmt <= '9') { precision = precision * 10 + (*fmt - '0'); fmt++; }
         }
-        if (left_justify) zero_pad = 0; /* '-' overrides '0', as in real printf */
-        if ((*fmt == 'l' && fmt[1] != 'l') || *fmt == 'z') fmt++;   /* long and size_t are an int's width on this CPU; 'll' stays unknown */
+        if (left_justify) zero_pad = 0;                           /* '-' overrides '0', as in real printf */
+        if ((*fmt == 'l' && fmt[1] != 'l') || *fmt == 'z') fmt++; /* long and size_t are an int's width on this CPU; 'll' stays unknown */
 
         switch (*fmt) {
-        case 'd': case 'i':
+        case 'd':
+        case 'i':
             out_signed(s, va_arg(ap, int), width, zero_pad, left_justify);
             break;
         case 'u':
@@ -215,9 +181,6 @@ static int vformat(struct sink *s, const char *fmt, va_list ap)
             }
             break;
         }
-        case 'f':
-            out_float(s, va_arg(ap, double), precision);
-            break;
         case '%':
             sink_putc(s, '%');
             break;
@@ -232,16 +195,14 @@ static int vformat(struct sink *s, const char *fmt, va_list ap)
     return (int)s->written;
 }
 
-int vsnprintf(char *buf, size_t bufsz, const char *fmt, va_list ap)
-{
-    struct sink s = { buf, bufsz, 0 };
+int vsnprintf(char *buf, size_t bufsz, const char *fmt, va_list ap) {
+    struct sink s = {buf, bufsz, 0};
     int n = vformat(&s, fmt, ap);
     if (buf && bufsz) buf[s.written < bufsz ? s.written : bufsz - 1] = '\0';
     return n;
 }
 
-int snprintf(char *buf, size_t bufsz, const char *fmt, ...)
-{
+int snprintf(char *buf, size_t bufsz, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, bufsz, fmt, ap);
@@ -254,8 +215,7 @@ int snprintf(char *buf, size_t bufsz, const char *fmt, ...)
  * source. Capped generously rather than truly unbounded to avoid silently
  * corrupting memory if a call site's assumptions are ever wrong.
  */
-int sprintf(char *buf, const char *fmt, ...)
-{
+int sprintf(char *buf, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, (size_t)4096, fmt, ap);
@@ -263,11 +223,10 @@ int sprintf(char *buf, const char *fmt, ...)
     return n;
 }
 
-int printf(const char *fmt, ...)
-{
+int printf(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    struct sink s = { NULL, 0, 0 };
+    struct sink s = {NULL, 0, 0};
     int n = vformat(&s, fmt, ap);
     va_end(ap);
     return n;

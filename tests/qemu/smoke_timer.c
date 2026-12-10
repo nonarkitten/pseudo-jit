@@ -1,71 +1,74 @@
 /// @file smoke_timer.c
-/// @brief Checks the ARM generic timer reads used by TRAP #13/#14 are
-///        sane and monotonic before any timing test relies on them.
-#include <stdint.h>
+/// @brief Checks the ARM generic timer reads that NatFeats' PJIT_CLOCK gives guest code are sane and monotonic before any timing test relies on
+///        them.
+#include "natfeat.h"
 #include "pjit.h"
 #include "pjit_compat.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
 
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 
-// word00: 0x7400  MOVEQ #0,D2   -- error accumulator
-// word01: 0x4E4D  TRAP #13      -- D0 = CNTFRQ
-// word02: 0x4A80  TST.L D0
-// word03: 0x6602  BNE.S +2      -- taken if CNTFRQ != 0 (expected)
-// word04: 0x5282  ADDQ.L #1,D2  -- ERROR: CNTFRQ was 0
-// word05: 0x7200  MOVEQ #0,D1
-// word06: 0x4E4E  TRAP #14      -- D0 = CNTPCT read 1
-// word07: 0xD280  ADD.L D0,D1   -- D1 = read1 (D1 was 0)
-// word08: 0x4E4E  TRAP #14      -- D0 = CNTPCT read 2
-// word09: 0x9081  SUB.L D1,D0   -- D0 = read2 - read1
-// word10: 0x6402  BCC.S +2      -- taken if no borrow, i.e. read2>=read1 (expected)
-// word11: 0x5482  ADDQ.L #2,D2  -- ERROR: apparent non-monotonic/wraparound
-// word12: 0x4A80  TST.L D0
-// word13: 0x6602  BNE.S +2      -- taken if diff != 0 (expected: real time passed)
-// word14: 0x5882  ADDQ.L #4,D2  -- ERROR: diff was exactly 0
-// word15: 0x4E4F  TRAP #15
-static uint16_t m68k_program[16] __attribute__((aligned(4)));
+// The clock is NatFeats' PJIT_CLOCK (pjit/natfeat.c): A4 holds its ID + 1 (the frequency), A5 its ID + 2 (the count), so a read is
+// MOVE.L An,-(A7) ; CLR.L -(A7) ; NF_CALL ; ADDQ.L #8,A7 -> D0.
+//   MOVEQ #0,D2                 -- error accumulator
+//   <frequency> ; TST.L D0 ; BNE.S +2 ; ADDQ.L #1,D2       -- error 1: the frequency is 0
+//   MOVEQ #0,D1 ; <count> ; ADD.L D0,D1                     -- D1 = read 1
+//   <count> ; SUB.L D1,D0 ; BCC.S +2 ; ADDQ.L #2,D2         -- error 2: read 2 < read 1
+//   TST.L D0 ; BNE.S +2 ; ADDQ.L #4,D2                      -- error 4: no time passed
+//   TRAP #15
+static uint16_t m68k_program[32] __attribute__((aligned(4)));
+static int np;
 
-static void write_be16(uint16_t *addr, uint16_t value)
-{
+static void write_be16(uint16_t *addr, uint16_t value) {
     uint8_t *b = (uint8_t *)addr;
     b[0] = (uint8_t)(value >> 8);
     b[1] = (uint8_t)(value & 0xFF);
 }
 
-void pjit_test_exit(uint32_t d0)
-{
-    uint32_t d2 = __builtin_bswap32(cpu->d2);
+static void w(uint16_t v) {
+    write_be16(&m68k_program[np++], v);
+}
+static void clock(uint16_t push) {
+    w(push);
+    w(0x42A7);
+    w(0x7301);
+    w(0x508F);
+} /* MOVE.L An,-(A7) ; CLR.L -(A7) ; NF_CALL ; ADDQ.L #8,A7 */
+
+void pjit_test_exit(uint32_t d0) {
+    uint32_t d2 = BE32(cpu->d2);
     printf("[TEST] D0 (last CNTPCT diff) = 0x%08X, D2 = 0x%08X (want 0x00000000 -- bit0=CNTFRQ zero, bit1=non-monotonic, bit2=zero diff)\n", d0, d2);
     printf(d2 == 0u ? "PASS\n" : "FAIL\n");
     qemu_exit();
 }
 
-int main(void)
-{
-    printf("=== PJIT smoke test: TRAP #13/#14 -- CNTFRQ/CNTPCT via real 68K TRAP round trip ===\n");
+int main(void) {
+    printf("=== PJIT smoke test: PJIT_CLOCK -- CNTFRQ/CNTPCT read by 68K code through NatFeats ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     emit_opcode_table();
 
-    write_be16(&m68k_program[0],  0x7400);
-    write_be16(&m68k_program[1],  0x4E4D);
-    write_be16(&m68k_program[2],  0x4A80);
-    write_be16(&m68k_program[3],  0x6602);
-    write_be16(&m68k_program[4],  0x5282);
-    write_be16(&m68k_program[5],  0x7200);
-    write_be16(&m68k_program[6],  0x4E4E);
-    write_be16(&m68k_program[7],  0xD280);
-    write_be16(&m68k_program[8],  0x4E4E);
-    write_be16(&m68k_program[9],  0x9081);
-    write_be16(&m68k_program[10], 0x6402);
-    write_be16(&m68k_program[11], 0x5482);
-    write_be16(&m68k_program[12], 0x4A80);
-    write_be16(&m68k_program[13], 0x6602);
-    write_be16(&m68k_program[14], 0x5882);
-    write_be16(&m68k_program[15], 0x4E4F);
+    w(0x7400);
+    clock(0x2F0C);
+    w(0x4A80);
+    w(0x6602);
+    w(0x5282);
+    w(0x7200);
+    clock(0x2F0D);
+    w(0xD280);
+    clock(0x2F0D);
+    w(0x9081);
+    w(0x6402);
+    w(0x5482);
+    w(0x4A80);
+    w(0x6602);
+    w(0x5882);
+    w(0x4E4F);
+    pjit_set_an(4, pjit_natfeat_find("PJIT_CLOCK") + 1);
+    pjit_set_an(5, pjit_natfeat_find("PJIT_CLOCK") + 2);
 
     uint32_t m68k_pc = (uint32_t)m68k_program;
     uint32_t arm_entry = pjit_cache_dispatch(m68k_pc);

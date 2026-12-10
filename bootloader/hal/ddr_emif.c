@@ -40,31 +40,31 @@
  *  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "am335x_regs.h"
 
 //*******************************************************************
-//DDR3 PHY parameters
+// DDR3 PHY parameters
 //*******************************************************************
 
-#define  CMD_PHY_CTRL_SLAVE_RATIO       0x80
-#define  CMD_PHY_INVERT_CLKOUT          0x0
+#define CMD_PHY_CTRL_SLAVE_RATIO 0x80
+#define CMD_PHY_INVERT_CLKOUT    0x0
 
 // GEL
-#define  DATA_PHY_RD_DQS_SLAVE_RATIO    0x38
-#define  DATA_PHY_WR_DQS_SLAVE_RATIO    0x44
-#define  DATA_PHY_FIFO_WE_SLAVE_RATIO   0x94 //RD DQS GATE
-#define  DATA_PHY_WR_DATA_SLAVE_RATIO   0x7D  //WRITE DATA
+#define DATA_PHY_RD_DQS_SLAVE_RATIO  0x38
+#define DATA_PHY_WR_DQS_SLAVE_RATIO  0x44
+#define DATA_PHY_FIFO_WE_SLAVE_RATIO 0x94 // RD DQS GATE
+#define DATA_PHY_WR_DATA_SLAVE_RATIO 0x7D // WRITE DATA
 
-#define  DDR_IOCTRL_VALUE               (0x18B)
+#define DDR_IOCTRL_VALUE (0x18B)
 
-#define ALLOPP_DDR3_READ_LATENCY          0x07 // RD_Latency = (CL + 2) - 1; CL=6 for DDR3-1600 speed grade and CK of 2.5ns
+#define ALLOPP_DDR3_READ_LATENCY 0x07 // RD_Latency = (CL + 2) - 1; CL=6 for DDR3-1600 speed grade and CK of 2.5ns
 
 //******************************************************************
-//EMIF parameters
+// EMIF parameters
 //******************************************************************
 // GEL
 // 400MHz settings
@@ -72,14 +72,15 @@
 #define ALLOPP_DDR3_SDRAM_TIMING2 0x266B7FDA
 #define ALLOPP_DDR3_SDRAM_TIMING3 0x501F867F
 
-#define ALLOPP_DDR3_SDRAM_CONFIG 0x61C05332 // termination = 1 (RZQ/4)
-                                            // dynamic ODT = 2 (RZQ/2)
-                                            // SDRAM drive = 0 (RZQ/6)
-                                            // CWL = 0 (CAS write latency = 5)
-                                            // CL = 4 (CAS latency = 6)
-                                            // ROWSIZE = 6 (15 row bits)
-                                            // PAGESIZE = 2 (10 column bits)
-#define ALLOPP_DDR3_REF_CTRL 0x00000C30 // 400 * 7.8us = 0xC30
+#define ALLOPP_DDR3_SDRAM_CONFIG                                                                                                                               \
+    0x61C05332                           // termination = 1 (RZQ/4)
+                                         // dynamic ODT = 2 (RZQ/2)
+                                         // SDRAM drive = 0 (RZQ/6)
+                                         // CWL = 0 (CAS write latency = 5)
+                                         // CL = 4 (CAS latency = 6)
+                                         // ROWSIZE = 6 (15 row bits)
+                                         // PAGESIZE = 2 (10 column bits)
+#define ALLOPP_DDR3_REF_CTRL  0x00000C30 // 400 * 7.8us = 0xC30
 #define ALLOPP_DDR3_ZQ_CONFIG 0x50074BE4
 
 /*************************************************************************
@@ -93,26 +94,23 @@
  *
  *************************************************************************/
 
-static void InitDDRPLL(void)
-{
+static void InitDDRPLL(void) {
     /*DDR DPLL in baypass*/
     CM_CLKMODE_DPLL_DDR->BIT.DPLL_EN = 4;
     /*Wait DPLL enter bypass mode*/
-    while((1 == CM_IDLEST_DPLL_DDR->BIT.ST_DPLL_CLK) ||
-          (0 == CM_IDLEST_DPLL_DDR->BIT.ST_MN_BYPASS));
+    while ((1 == CM_IDLEST_DPLL_DDR->BIT.ST_DPLL_CLK) || (0 == CM_IDLEST_DPLL_DDR->BIT.ST_MN_BYPASS));
     /*disable Spread Spectrum Clocking*/
     CM_CLKMODE_DPLL_DDR->BIT.DPLL_SSC_EN = 0;
     /*Set DPLL multiplier factor *266*/
     CM_CLKSEL_DPLL_DDR->BIT.DPLL_MULT = 266;
     /*Set DPLL divider factor*/
-    CM_CLKSEL_DPLL_DDR->BIT.DPLL_DIV = 24-1;
+    CM_CLKSEL_DPLL_DDR->BIT.DPLL_DIV = 24 - 1;
     /*Set DPLL post-divider factor M2*/
     CM_DIV_M2_DPLL_MPU->BIT.DPLL_CLKOUT_DIV = 1;
     /*MPU_DPLL in baypass*/
     CM_CLKMODE_DPLL_DDR->BIT.DPLL_EN = 7;
     /*Wait DPLL locks*/
-    while((0 == CM_IDLEST_DPLL_DDR->BIT.ST_DPLL_CLK) ||
-          (1 == CM_IDLEST_DPLL_DDR->BIT.ST_MN_BYPASS));
+    while ((0 == CM_IDLEST_DPLL_DDR->BIT.ST_DPLL_CLK) || (1 == CM_IDLEST_DPLL_DDR->BIT.ST_MN_BYPASS));
 }
 
 /*************************************************************************
@@ -132,13 +130,12 @@ static void InitDDREMIF(void) {
     CM_WKUP_L4WKUP_CLKCTRL->BIT.MODULEMODE = 2;
     CM_WKUP_GPIO0_CLKCTRL->BIT.MODULEMODE = 2;
     /*Wait clocks to get active*/
-    while(CM_WKUP_GPIO0_CLKCTRL->BIT.IDLEST ||
-          CM_WKUP_L4WKUP_CLKCTRL->BIT.IDLEST);
+    while (CM_WKUP_GPIO0_CLKCTRL->BIT.IDLEST || CM_WKUP_L4WKUP_CLKCTRL->BIT.IDLEST);
 
     /*Enable Func Clock*/
     CM_PER_EMIF_CLKCTRL->BIT.MODULEMODE = 2;
     /*Wait clock to get active*/
-    while(CM_PER_EMIF_CLKCTRL->BIT.IDLEST);
+    while (CM_PER_EMIF_CLKCTRL->BIT.IDLEST);
 
     /*VTT Enable*/
     /*CONF_ECAP0_IN_PWM0_OUT (GPIO0_7) Pin configure*/
@@ -147,9 +144,9 @@ static void InitDDREMIF(void) {
     /*Select GPIO mode*/
     CONF_ECAP0_IN_PWM0_OUT->BIT.MMODE = 7;
     /*Make VTT_EN (GPIO0_7) pin output*/
-    GPIO0_OE->LONG &= ~(1<<7) ;
+    GPIO0_OE->LONG &= ~(1 << 7);
     /*Set VTT_EN*/
-    GPIO0_SETDATAOUT->LONG = (1<<7);
+    GPIO0_SETDATAOUT->LONG = (1 << 7);
 
     /*VTP Init*/
     /*Dynamic VTP compensation mode*/
@@ -160,7 +157,7 @@ static void InitDDREMIF(void) {
     VTP_CTRL->BIT.CLRZ = 0;
     VTP_CTRL->BIT.CLRZ = 1;
     /*wait ready*/
-    while(!VTP_CTRL->BIT.READY);
+    while (!VTP_CTRL->BIT.READY);
 
     /*DDR Phy CMD0*/
     CMD0_REG_PHY_CTRL_SLAVE_RATIO_0->LONG = CMD_PHY_CTRL_SLAVE_RATIO;
@@ -201,14 +198,14 @@ static void InitDDREMIF(void) {
     // CKE controlled by EMIF/DDR_PHY
     DDR_CKE_CTRL->LONG = 0x00000001;
 
-    for(i=0; i<50000; i++) asm("    nop");
+    for (i = 0; i < 50000; i++) asm("    nop");
 
     /**/
     EMIF_DDR_PHY_CTRL_1->LONG = ALLOPP_DDR3_READ_LATENCY;
     EMIF_DDR_PHY_CTRL_1_SHDW->LONG = ALLOPP_DDR3_READ_LATENCY;
     EMIF_DDR_PHY_CTRL_2->LONG = ALLOPP_DDR3_READ_LATENCY;
     /**/
-    EMIF_SDRAM_TIM_1->LONG =  ALLOPP_DDR3_SDRAM_TIMING1;
+    EMIF_SDRAM_TIM_1->LONG = ALLOPP_DDR3_SDRAM_TIMING1;
     EMIF_SDRAM_TIM_1_SHDW->LONG = ALLOPP_DDR3_SDRAM_TIMING1;
     EMIF_SDRAM_TIM_2->LONG = ALLOPP_DDR3_SDRAM_TIMING2;
     EMIF_SDRAM_TIM_2_SHDW->LONG = ALLOPP_DDR3_SDRAM_TIMING2;
@@ -221,7 +218,7 @@ static void InitDDREMIF(void) {
     EMIF_ZQ_CONFIG->LONG = ALLOPP_DDR3_ZQ_CONFIG;
     EMIF_SDRAM_CONFIG->LONG = ALLOPP_DDR3_SDRAM_CONFIG;
 
-    while(!EMIF_STATUS->BIT.REG_PHY_DLL_READY);
+    while (!EMIF_STATUS->BIT.REG_PHY_DLL_READY);
 }
 
 void InitDDR(void) {

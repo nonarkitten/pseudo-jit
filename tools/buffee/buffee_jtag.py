@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Installs and updates Buffee's firmware through the JTAG header alone: no serial cable, no menu.
 
-  buffee_jtag.py install [--bootloader FILE] [--bundle FILE] [--set 'ITEM=VALUE;...'] [--copy-rom]
+  buffee_jtag.py install [--bootloader FILE] [--bundle FILE] [--set 'ITEM=VALUE;...'] [--copy-rom | --rom FILE]
   buffee_jtag.py status          the flash slots and the settings
   buffee_jtag.py settings 'ITEM=VALUE;...'
   buffee_jtag.py erase-update    empties the update slot (the backup bundle boots)
@@ -19,7 +19,8 @@ board is reset and boots from the flash.
 `install` writes the bundle into the backup PJIT slot and then the bootloader into the start of the flash (only when
 the flash does not hold the same one already). --set changes settings as on the settings page (menu 4), by item
 number: '1=flash;4=200000/8' sets MapROM to the flash and adds 8 MB of fast RAM at $200000; '11=' restores the
-defaults. --copy-rom (with install or settings) stores a copy of the Amiga's Kickstart in the flash (for MapROM = flash).
+defaults. --copy-rom (with install or settings) stores a copy of the Amiga's Kickstart in the flash (for MapROM = flash);
+--rom FILE stores that Kickstart image instead (64 KB to 512 KB, a power of two, as menu 3 takes it).
 
 `wipe` erases the bootloader, both bundles, the ROM copy and the settings, and checks that the flash and the EEPROM read
 back blank. The board then does nothing at power-on until it is installed again (from here or over the serial port). It
@@ -100,7 +101,8 @@ class OpenOCD:
             sys.exit("OpenOCD did not start:\n" + out + "\nIs the adapter plugged in, and the board powered (the Amiga on)?")
         self.sock.settimeout(120)
 
-    def cmd(self, c):
+    def cmd(self, c, timeout=120):
+        self.sock.settimeout(timeout)
         self.sock.sendall(c.encode() + b"\x1a")
         buf = b""
         while not buf.endswith(b"\x1a"):
@@ -295,7 +297,7 @@ class Board:
                     f.write(data)
                 t0 = time.time()
                 try:
-                    r = o.cmd("load_image {%s} 0x%x bin" % (f.name.replace("\\", "/"), addr))
+                    r = o.cmd("load_image {%s} 0x%x bin" % (f.name.replace("\\", "/"), addr), timeout=120 + length // 1000)   # (about 0.55 ms a byte at 100 kHz)
                 finally:
                     os.unlink(f.name)
                 if "downloaded" not in r:
@@ -446,6 +448,7 @@ def main():
     ap.add_argument("--bundle", default=default_image("buffee_boot.lzt"), help="the PJIT bundle (default: %(default)s)")
     ap.add_argument("--set", dest="settings", help="install: settings to change, 'ITEM=VALUE;...' as on the settings page")
     ap.add_argument("--copy-rom", action="store_true", help="install, settings: store a copy of the Amiga's Kickstart in the flash")
+    ap.add_argument("--rom", help="install, settings: store this Kickstart image in the flash (for MapROM = flash)")
     ap.add_argument("--no-boot", action="store_true", help="install: leave the bootloader in the flash alone")
     ap.add_argument("--stay", action="store_true", help="leave the board waiting in the bootloader instead of resetting it at the end")
     ap.add_argument("--interface", default="interface/jlink.cfg", help="OpenOCD interface file (default: %(default)s)")
@@ -467,6 +470,14 @@ def main():
               "Afterwards the board does nothing at power-on until it is installed again.")
         if input("Type wipe to go on: ").strip() != "wipe":
             sys.exit("nothing done")
+    if a.rom and a.copy_rom:
+        ap.error("--rom and --copy-rom both fill the ROM slot: give one")
+    rom = None
+    if a.rom:
+        rom = open(a.rom, "rb").read()
+        if len(rom) not in (1 << k for k in range(16, 20)):
+            sys.exit("%s: %d bytes, not a Kickstart image (64 KB to 512 KB, a power of two)" % (a.rom, len(rom)))
+        print("ROM        %s (%d bytes, CRC %08X)" % (a.rom, len(rom), zlib.crc32(rom) & 0xFFFFFFFF), flush=True)
     boot = open(a.bootloader, "rb").read()
     check_bootloader(boot)
     boot += b"\0" * (-len(boot) % 4)
@@ -486,6 +497,8 @@ def main():
             failed |= b.do("store_pjit", data=bundle)
             if a.copy_rom and not failed:
                 failed |= b.do("copy_rom")
+            if rom and not failed:
+                failed |= b.do("store_rom", data=rom)
             if a.settings and not failed:
                 failed |= b.do("settings", text=a.settings)
             if not a.no_boot and not failed:
@@ -494,6 +507,8 @@ def main():
         elif a.command == "settings":
             if a.copy_rom:
                 failed |= b.do("copy_rom")
+            if rom and not failed:
+                failed |= b.do("store_rom", data=rom)
             if not failed:
                 failed |= b.do("settings", text=a.value)
             b.do("status")

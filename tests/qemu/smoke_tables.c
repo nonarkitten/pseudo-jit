@@ -1,7 +1,7 @@
 /// @file smoke_tables.c
 /// @brief Sanity-checks the generated opcode and extension-word tables.
-#include <stdint.h>
 #include "pjit.h"
+#include <stdint.h>
 
 extern void emit_opcode_table(void);
 extern void qemu_exit(void);
@@ -13,8 +13,7 @@ extern void qemu_exit(void);
  * rounded up generously. */
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT core smoke test: table generation ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));

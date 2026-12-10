@@ -50,6 +50,7 @@ SERIAL = {
     "wfi": 2,
     "nop_serial": 0,
 }
+
 CC = ("eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "hs", "lo")
 BRANCH = ("b", "bl", "bx", "blx")
 NOT_SPLIT = ("bic", "bics", "bfi", "bfc", "bkpt", "rbit", "rev", "rev16", "revsh")

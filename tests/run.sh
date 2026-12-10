@@ -28,6 +28,7 @@ run_test() {
     fi
     echo "  RESULT: FAIL (qemu exit $qemu_rc, no clean PASS marker found)"; echo; return 1
 }
+
 export ELFDIR QEMU QEMU_ARGS
 export -f run_test
 

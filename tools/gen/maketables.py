@@ -18,7 +18,7 @@ import sys, os, re, struct, collections, bisect
 
 sys.path.insert(0, os.path.dirname(__file__))
 from gen import Gen, read_offsets
-import abstract, addressed
+import abstract, addressed, isa
 from arm32 import *
 import capstone
 
@@ -45,14 +45,8 @@ def m68k_text(op):
 
 CC = ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv"]
 
-# ---- the extension-class table and the OT class bits (pjit/ext_table.c, pjit/pjit.c) ----
-ext = bytes(
-    int(x, 16)
-    for x in re.findall(
-        r"0x([0-9A-Fa-f]{2})", open("pjit/ext_table.c").read().split("pjit_ext_table[65536] = {")[1]
-    )
-)
-assert len(ext) == 65536
+# ---- the extension-class table (isa.py) and the OT class bits (pjit/pjit.c) ----
+ext = isa.load()[1]
 EXT_NONE, EXT_I16, EXT_I32, EXT_D8_XAREG, EXT_D16_PC, EXT_D8_XPC, EXT_BDISP = range(7)
 OT_LEN_2, OT_SPECIAL, OT_LEN_4, OT_LEN_6 = 0, 1, 2, 3
 
@@ -186,7 +180,7 @@ def fold_bits(seq):
     r1 / r2 (a plain register offset, no
     shift, P=1, W=0) and that register is not read again afterwards (the leader loads into it, or no later
     word uses it, and no later word is a symbolic
-    branch into a runtime routine that might). pjit_fill then turns a constant 16-bit displacement into the
+    branch into a runtime routine that might). The slot fill (pjit/slotfill.c) then turns a constant 16-bit displacement into the
     immediate-offset form of the leader and
     drops the `movw` / `sxth` that built it: `ldr r0,[sp,#16]` in place of three instructions."""
     L = int(seq[0])
@@ -420,8 +414,9 @@ def hot_first(wt, dt, ot, drsr, first):
 
 def text(words, out, plain=False, notes=None):
     """Assembly lines for a word list: an instruction with text as itself, a symbolic branch as `b name`, a bare
-    word as `.word`.
-    plain=True writes every word as `.word` (the cross-check variant, `make check-asm`); notes maps a word
+    word as `.inst` (every word here is code: a big-endian (BE8) link stores code little-endian, and only `.inst` marks
+    a word as code).
+    plain=True writes every word as `.inst` (the cross-check variant, `make check-asm`); notes maps a word
     index to a comment line.
     """
     buf = []
@@ -429,7 +424,7 @@ def text(words, out, plain=False, notes=None):
     def flush():
         nonlocal buf
         for i in range(0, len(buf), 8):
-            out.append("\t.word\t" + ",".join("0x%08X" % x for x in buf[i : i + 8]))
+            out.append("\t.inst\t" + ",".join("0x%08X" % x for x in buf[i : i + 8]))
         buf = []
 
     for i, w in enumerate(words):

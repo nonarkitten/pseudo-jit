@@ -8,24 +8,23 @@
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
 
-#include <stdio.h>
-#include <stdint.h>
-#include <stdlib.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <arm_neon.h>
-
 
 __attribute__((optimize("no-tree-loop-distribute-patterns")))
 
 int memcmp ( const void * ptr1, const void * ptr2, size_t num ) {
-	const unsigned char *s1 = ptr1;
-	const unsigned char *s2 = ptr2;
-	while (num--) {
-		if (*s1 == *s2) s1++, s2++;
-		else return *s1 - *s2;
-	}
-	return 0;
+    const unsigned char *s1 = ptr1;
+    const unsigned char *s2 = ptr2;
+    while (num--)
+        if (*s1 == *s2) s1++, s2++;
+        else
+            return *s1 - *s2;
+    return 0;
 }
 
 int strcmp(const char *s1, const char *s2) {
@@ -39,22 +38,19 @@ int strcmp(const char *s1, const char *s2) {
 }
 
 /* (the attribute keeps the compiler from turning these loops back into calls to memmove / memcpy / memset: these ARE those) */
-__attribute__((optimize("no-tree-loop-distribute-patterns")))
-void *memmove(void *dest, const void *source, size_t n) {
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memmove(void *dest, const void *source, size_t n) {
     uint8_t *to = dest;
     const uint8_t *from = source;
     size_t i;
 
-    if (to < from) {                                /* the destination starts below the source: copy upwards */
+    if (to < from) /* the destination starts below the source: copy upwards */
         for (i = 0; i < n; i++) to[i] = from[i];
-    } else if (to > from) {                         /* it may overlap the end of the source: copy downwards */
+    else if (to > from) /* it may overlap the end of the source: copy downwards */
         for (i = n; i > 0; i--) to[i - 1] = from[i - 1];
-    }
     return dest;
 }
 
-__attribute__((optimize("no-tree-loop-distribute-patterns")))
-void *memcpy(void *dest, const void *source, size_t n) {
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memcpy(void *dest, const void *source, size_t n) {
     uint8_t *to = dest;
     const uint8_t *from = source;
     size_t i;
@@ -63,8 +59,7 @@ void *memcpy(void *dest, const void *source, size_t n) {
     return dest;
 }
 
-__attribute__((optimize("no-tree-loop-distribute-patterns")))
-void *memset(void *ptr, int fill, size_t n) {
+__attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memset(void *ptr, int fill, size_t n) {
     uint8_t *p = ptr;
     size_t i;
 
@@ -72,8 +67,6 @@ void *memset(void *ptr, int fill, size_t n) {
     for (i = 0; i < n; i++) p[i] = (uint8_t)fill;
     return ptr;
 }
-
-
 
 int echo_on = 0;
 void SetEcho(int on) {
@@ -83,29 +76,27 @@ void SetEcho(int on) {
 extern uint8_t _getchar(void);
 extern void _putchar(uint8_t);
 
-
-int putchar ( int character ) {
+int putchar(int character) {
     _putchar(character);
     return character;
 }
 
-
 /* A line from the console into str (at most size - 1 characters, the rest of a longer line is dropped), echoed when SetEcho(1); backspace edits. */
-char * getsn (char * str, int size) {
+char *getsn(char *str, int size) {
     int i = 0;
     char c;
     for (;;) {
         c = _getchar();
-        if(c == '\b' || c == 0x7F) {
-            if(i) {
-                if(echo_on) printf("\b \b");
+        if (c == '\b' || c == 0x7F) {
+            if (i) {
+                if (echo_on) printf("\b \b");
                 i--;
             }
-        } else if(c == '\n' || c == '\r') {
+        } else if (c == '\n' || c == '\r') {
             putchar('\n');
             break;
-        } else if(i < size - 1) {
-            if(echo_on) putchar(c);
+        } else if (i < size - 1) {
+            if (echo_on) putchar(c);
             str[i++] = c;
         }
     }
@@ -115,11 +106,12 @@ char * getsn (char * str, int size) {
 
 int atoi(const char *c) {
     uint32_t u = 0, s = 0;
-    if(*c == '-') s = 1, c++;
-    else if(*c == '+') c++;
-    while(*c == ' ') c++;
-    while(*c >= '0' && *c <= '9') {
-        u = (u * 10) + *c++ - '0';
-    }
-    if(s) return -u; else return u;
+    if (*c == '-') s = 1, c++;
+    else if (*c == '+')
+        c++;
+    while (*c == ' ') c++;
+    while (*c >= '0' && *c <= '9') u = (u * 10) + *c++ - '0';
+    if (s) return -u;
+    else
+        return u;
 }

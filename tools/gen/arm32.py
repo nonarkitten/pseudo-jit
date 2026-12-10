@@ -27,6 +27,7 @@ COND = {
     "al": 14,
     "nv": 15,
 }
+
 R = {f"r{i}": i for i in range(16)}
 R.update({"sp": 13, "lr": 14, "pc": 15})
 

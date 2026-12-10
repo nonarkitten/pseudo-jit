@@ -70,5 +70,4 @@ extern void CP15ControlFeatureEnable(uint32_t features);
 extern void CP15TtbCtlTtb0Config(void);
 extern uint32_t CP15MainIdPrimPartNumGet(void);
 
-
 #endif /* CP15_H_ */

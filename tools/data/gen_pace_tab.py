@@ -21,6 +21,7 @@ SPECIAL = {
     0x4E77: 20,
     0x4E70: 132,
 }
+
 out = bytearray(65536)
 for op in range(65536):
     if op in SPECIAL:

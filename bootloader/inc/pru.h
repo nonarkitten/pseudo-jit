@@ -3,19 +3,9 @@
 #ifndef PRU_H_
 #define PRU_H_
 
-typedef enum {
-    PRU0_DRAM,
-    PRU1_DRAM,
-    PRU0_IRAM,
-    PRU1_IRAM,
-    PRU_SHARED_RAM
-} PRU_RAM_t;
+typedef enum { PRU0_DRAM, PRU1_DRAM, PRU0_IRAM, PRU1_IRAM, PRU_SHARED_RAM } PRU_RAM_t;
 
-typedef enum {
-    NO_CORE,
-    PRU0,
-    PRU1
-} PRU_CORE_t;
+typedef enum { NO_CORE, PRU0, PRU1 } PRU_CORE_t;
 
 extern void PRUReset(PRU_CORE_t PRUCore);
 extern void PRUEnable(PRU_CORE_t PRUCore);

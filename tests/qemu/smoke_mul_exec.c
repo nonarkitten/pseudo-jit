@@ -1,9 +1,9 @@
 /// @file smoke_mul_exec.c
 /// @brief MULU/MULS: the full 32-bit product must survive (the operands
 ///        are narrowed, not the result), and V and C must end clear.
-#include <stdint.h>
 #include "pjit.h"
 #include "pjit_compat.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -52,8 +52,7 @@ static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 // word27: 0x4E4F  TRAP #15
 static uint16_t m68k_program[28] __attribute__((aligned(4)));
 
-static void write_be16(uint16_t *addr, uint16_t value)
-{
+static void write_be16(uint16_t *addr, uint16_t value) {
     uint8_t *b = (uint8_t *)addr;
     b[0] = (uint8_t)(value >> 8);
     b[1] = (uint8_t)(value & 0xFF);
@@ -61,33 +60,31 @@ static void write_be16(uint16_t *addr, uint16_t value)
 
 // D2 lives in cpu_state
 // memory the whole time (see tests/qemu/smoke_sub_exec.c's identical comment).
-void pjit_test_exit(uint32_t d0)
-{
-    uint32_t d2 = __builtin_bswap32(cpu->d2);
+void pjit_test_exit(uint32_t d0) {
+    uint32_t d2 = BE32(cpu->d2);
     printf("[TEST] D0 = 0x%08X (want 0x00000001), D2 = 0x%08X "
            "(want 0x00000000 -- bit0=V,bit1=C,bit2=N/MULU,bit3=N/MULS)\n",
-           d0, d2);
+        d0, d2);
     printf((d0 == 1u && d2 == 0u) ? "PASS\n" : "FAIL\n");
     qemu_exit();
 }
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: MULU.W/MULS.W -- flag and zero/sign-extension correctness ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     emit_opcode_table();
 
-    write_be16(&m68k_program[0],  0x7400);
-    write_be16(&m68k_program[1],  0x2C3C);
-    write_be16(&m68k_program[2],  0x8000);
-    write_be16(&m68k_program[3],  0x0000);
-    write_be16(&m68k_program[4],  0x7EFF);
-    write_be16(&m68k_program[5],  0xDE86);
-    write_be16(&m68k_program[6],  0x7002);
-    write_be16(&m68k_program[7],  0x7203);
-    write_be16(&m68k_program[8],  0xC0C1);
-    write_be16(&m68k_program[9],  0x6802);
+    write_be16(&m68k_program[0], 0x7400);
+    write_be16(&m68k_program[1], 0x2C3C);
+    write_be16(&m68k_program[2], 0x8000);
+    write_be16(&m68k_program[3], 0x0000);
+    write_be16(&m68k_program[4], 0x7EFF);
+    write_be16(&m68k_program[5], 0xDE86);
+    write_be16(&m68k_program[6], 0x7002);
+    write_be16(&m68k_program[7], 0x7203);
+    write_be16(&m68k_program[8], 0xC0C1);
+    write_be16(&m68k_program[9], 0x6802);
     write_be16(&m68k_program[10], 0x5282);
     write_be16(&m68k_program[11], 0x6402);
     write_be16(&m68k_program[12], 0x5482);

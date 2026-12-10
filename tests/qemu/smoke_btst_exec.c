@@ -2,9 +2,9 @@
 /// @brief BTST Dn,Dn against a set and a clear bit. 68K's Z reflects the
 ///        tested bit's value *before* modification, not the whole
 ///        register after it, and BTST must not write back.
-#include <stdint.h>
 #include "pjit.h"
 #include "pjit_compat.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -27,24 +27,21 @@ static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 // word9: 0x4E4F  TRAP #15
 static uint16_t m68k_program[10] __attribute__((aligned(4)));
 
-static void write_be16(uint16_t *addr, uint16_t value)
-{
+static void write_be16(uint16_t *addr, uint16_t value) {
     uint8_t *b = (uint8_t *)addr;
     b[0] = (uint8_t)(value >> 8);
     b[1] = (uint8_t)(value & 0xFF);
 }
 
 /// @brief TRAP #15 handler; D2 needs a byte swap, see smoke_sub_exec.c.
-void pjit_test_exit(uint32_t d0)
-{
-    uint32_t d2 = __builtin_bswap32(cpu->d2);
+void pjit_test_exit(uint32_t d0) {
+    uint32_t d2 = BE32(cpu->d2);
     printf("[TEST] D0 = 0x%08X (want 0x00000004, BTST must not modify), D2 = 0x%08X (want 0x00000000, nonzero = which case's Z was wrong)\n", d0, d2);
     printf((d0 == 0x00000004u && d2 == 0u) ? "PASS\n" : "FAIL\n");
     qemu_exit();
 }
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: BTST -- Z reflects the pre-modification bit, not the whole register ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));

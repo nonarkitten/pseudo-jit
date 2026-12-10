@@ -7,8 +7,8 @@
 
 QEMU_MACHINE = -M virt -cpu cortex-a15 -m 128M -nographic -semihosting     # cortex-a15 so the A15-only instructions the tests use run
 
-CFLAGS   = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -O1 -g -Wall $(INCLUDES) $(EXTRA_CFLAGS)
-ASFLAGS  = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -I$(GEN) $(CORE_ASM)
+CFLAGS   = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -O1 -g -Wall $(INCLUDES) $(ENDIAN_C) $(EXTRA_CFLAGS)
+ASFLAGS  = -mcpu=cortex-a15 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -I$(GEN) $(ENDIAN_AS) $(CORE_ASM)
 
 QEMU_VIRT_SRCS = platform/qemu_virt/boot.S platform/qemu_virt/irq.S platform/qemu_virt/console_uart.c platform/qemu_virt/semihost_exit.c
 QEMU_VIRT_LD   = platform/qemu_virt/virt.ld
@@ -19,13 +19,16 @@ vpath %.c tests/qemu tests/bbb tests/buffee
 QO = $(QEMUDIR)/o
 
 $(QEMU_STAMP): FORCE | $(BUILD)
-	$(call stamp,$@,$(CFLAGS) | $(ASFLAGS))
+	$(call stamp,$@,$(CFLAGS) $(PJIT_COPT) $(PJIT_COPT_slotfill) | $(ASFLAGS))
 
 # ---- objects ---------------------------------------------------------------------------------------------------------------------
 # $(QO)/pjit/cache.o <- pjit/cache.c, $(QO)/tests/smoke_run.o <- tests/qemu/smoke_run.c (vpath), ...   -MMD / -MD: header dependencies
 $(QO)/tests/%.o: %.c $(QEMU_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+$(QO)/pjit/%.o: pjit/%.c $(QEMU_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(PJIT_COPT) $(PJIT_COPT_$*) -MMD -MP -c $< -o $@
 $(QO)/%.o: %.c $(QEMU_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
@@ -55,7 +58,7 @@ QEMU_CORE_OBJS = $(patsubst %.c,$(QO)/%.o,$(PJIT_C_SRCS)) $(patsubst %.s,$(QO)/%
 
 # ---- the smoke tests -------------------------------------------------------------------------------------------------------------
 # `make test` runs exactly these.  A new tests/qemu/*.c file is added HERE and nowhere else.
-TEST_NAMES = smoke_tables smoke_div smoke_call_exec smoke_branch_exec smoke_loop_exec smoke_sub_exec smoke_ext_exec \
+TEST_NAMES = smoke_tables smoke_natfeat smoke_div smoke_divide smoke_call_exec smoke_branch_exec smoke_loop_exec smoke_sub_exec smoke_ext_exec \
 	smoke_extw_exec smoke_btst_exec smoke_btst_bit31 smoke_timer smoke_mul_exec smoke_ea_addr_exec smoke_supervisor_exec smoke_user_trap \
 	smoke_bcd_exec smoke_movep_exec smoke_addq_an_word smoke_jmp_flags_preserved smoke_bra_flags smoke_ot smoke_run smoke_ea_alu_interp \
 	smoke_xmodes_interp smoke_exception_interp smoke_control_interp smoke_run_dr smoke_ea_alu_dr smoke_xmodes_dr smoke_exception_dr \
@@ -69,7 +72,8 @@ QEMU_ELFS = $(patsubst %,$(QEMUDIR)/%.elf,$(TEST_NAMES))
 -include $(patsubst %,$(QO)/tests/%.d,$(TEST_NAMES))
 
 $(QEMUDIR)/%.elf: $(QO)/tests/%.o $(QEMU_CORE_OBJS) $(QEMU_VIRT_LD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $< -o $@ -lgcc
+	$(CC) $(CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $< -o $@
+	$(SETEND_CHECK)
 	$(OBJDUMP) -d $@ > $(QEMUDIR)/$*.lst
 
 test: toolchain-check $(QEMU_ELFS)
@@ -86,7 +90,8 @@ $(QO)/tests/amiga_hook.o: tests/qemu/amiga_hook.S $(QEMU_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(ASFLAGS) -MMD -MP -c $< -o $@
 $(QEMUDIR)/amiga_diff.elf: $(QO)/tests/amiga_diff.o $(AMIGA_OBJS) $(QEMU_CORE_OBJS) $(QEMU_VIRT_LD)
-	$(CC) $(CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $(QO)/tests/amiga_diff.o $(AMIGA_OBJS) -o $@ -lgcc
+	$(CC) $(CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $(QO)/tests/amiga_diff.o $(AMIGA_OBJS) -o $@
+	$(SETEND_CHECK)
 	$(OBJDUMP) -d $@ > $(QEMUDIR)/amiga_diff.lst
 
 # ---- golden/ -----------------------------------------------------------------------------------------------------------------------
@@ -104,7 +109,8 @@ $(QO)/golden/pjit_side.o: golden/pjit_side.c golden/cases.h $(QEMU_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(GOLDEN_CFLAGS) -c $< -o $@
 $(QEMUDIR)/golden_%.elf: $(QO)/golden/%.o $(QEMU_CORE_OBJS) $(QEMU_VIRT_LD)
-	$(CC) $(GOLDEN_CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $< -o $@ -lgcc
+	$(CC) $(GOLDEN_CFLAGS) $(LDFLAGS) -T $(QEMU_VIRT_LD) $(QEMU_CORE_OBJS) $< -o $@
+	$(SETEND_CHECK)
 	$(OBJDUMP) -d $@ > $(QEMUDIR)/golden_$*.lst
 $(HOST)/golden_oracle: golden/oracle.c golden/mcl68k.c golden/cases.h | $(HOST)
 	cc -O1 -g -Wall -Igolden -Iplatform -include golden/shim.h golden/oracle.c golden/mcl68k.c -o $@

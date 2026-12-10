@@ -10,64 +10,64 @@
  * Copyright (c) 2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
-	.section .text.start,"ax"
-	.globl	_start
+        .section .text.start,"ax"
+        .globl  _start
 _start:
-	movem.l	%d2-%d7/%a2-%a6,-(%sp)
-	move.l	%d0,%d2				| the argument line
-	move.l	%a0,%a2
-	move.l	4.w,%a6
-	lea	dosname(%pc),%a1
-	moveq	#0,%d0
-	jsr	-552(%a6)			| OpenLibrary("dos.library", 0): for Delay
-	move.l	%d0,%a5
-	tst.l	%d0
-	beq.s	9f
-1:	jsr	-132(%a6)			| Forbid
-	lea	lock(%pc),%a1
-	tst.b	(%a1)
-	beq.s	2f
-	jsr	-138(%a6)			| Permit: another Shell is running this copy
-	move.l	%a5,%a6
-	moveq	#10,%d1
-	jsr	-198(%a6)			| Delay(10)
-	move.l	4.w,%a6
-	bra.s	1b
-2:	st	(%a1)
-	jsr	-138(%a6)			| Permit
-	lea	__bss_start(%pc),%a0
-	lea	__bss_end(%pc),%a1
-3:	cmp.l	%a1,%a0
-	bhs.s	4f
-	clr.l	(%a0)+
-	bra.s	3b
-4:	lea	SysBase(%pc),%a1
-	move.l	%a6,(%a1)
-	move.l	%a2,-(%sp)
-	move.l	%d2,-(%sp)
-	bsr.w	amiga_main
-	addq.l	#8,%sp
-	move.l	%d0,%d2
-	lea	lock(%pc),%a1
-	sf	(%a1)
-	move.l	4.w,%a6
-	move.l	%a5,%a1
-	jsr	-414(%a6)			| CloseLibrary
-	move.l	%d2,%d0
-	movem.l	(%sp)+,%d2-%d7/%a2-%a6
-	rts
-9:	moveq	#20,%d0				| (no dos.library)
-	movem.l	(%sp)+,%d2-%d7/%a2-%a6
-	rts
+        movem.l %d2-%d7/%a2-%a6,-(%sp)
+        move.l  %d0,%d2                         | the argument line
+        move.l  %a0,%a2
+        move.l  4.w,%a6
+        lea     dosname(%pc),%a1
+        moveq   #0,%d0
+        jsr     -552(%a6)                       | OpenLibrary("dos.library", 0): for Delay
+        move.l  %d0,%a5
+        tst.l   %d0
+        beq.s   9f
+1:      jsr     -132(%a6)                       | Forbid
+        lea     lock(%pc),%a1
+        tst.b   (%a1)
+        beq.s   2f
+        jsr     -138(%a6)                       | Permit: another Shell is running this copy
+        move.l  %a5,%a6
+        moveq   #10,%d1
+        jsr     -198(%a6)                       | Delay(10)
+        move.l  4.w,%a6
+        bra.s   1b
+2:      st      (%a1)
+        jsr     -138(%a6)                       | Permit
+        lea     __bss_start(%pc),%a0
+        lea     __bss_end(%pc),%a1
+3:      cmp.l   %a1,%a0
+        bhs.s   4f
+        clr.l   (%a0)+
+        bra.s   3b
+4:      lea     SysBase(%pc),%a1
+        move.l  %a6,(%a1)
+        move.l  %a2,-(%sp)
+        move.l  %d2,-(%sp)
+        bsr.w   amiga_main
+        addq.l  #8,%sp
+        move.l  %d0,%d2
+        lea     lock(%pc),%a1
+        sf      (%a1)
+        move.l  4.w,%a6
+        move.l  %a5,%a1
+        jsr     -414(%a6)                       | CloseLibrary
+        move.l  %d2,%d0
+        movem.l (%sp)+,%d2-%d7/%a2-%a6
+        rts
+9:      moveq   #20,%d0                         | (no dos.library)
+        movem.l (%sp)+,%d2-%d7/%a2-%a6
+        rts
 
 dosname:
-	.asciz	"dos.library"
+        .asciz  "dos.library"
 
-	.section .lock,"aw"
-lock:	.byte	0				| a run is in progress (zero in the file and in the resident tag's copy)
+        .section .lock,"aw"
+lock:   .byte   0                               | a run is in progress (zero in the file and in the resident tag's copy)
 
-	.bss
-	.globl	SysBase
-	.even
+        .bss
+        .globl  SysBase
+        .even
 SysBase:
-	.long	0
+        .long   0

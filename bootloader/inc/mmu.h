@@ -4,8 +4,8 @@
 #include "main.h"
 
 /* the first-level translation table: one entry per megabyte of the 4 GB address space, and the table itself on a 16 KB boundary */
-#define MMU_PAGETABLE_NUM_ENTRY      (4096)
-#define MMU_PAGETABLE_ALIGN_SIZE     (16 * 1024)
+#define MMU_PAGETABLE_NUM_ENTRY  (4096)
+#define MMU_PAGETABLE_ALIGN_SIZE (16 * 1024)
 
 /* Section Flags
  *
@@ -62,9 +62,9 @@
  *  111	RO		RO		Read-only, any PL
  *
  */
-#define MMU_ORDERED_NO_CACHE    (0x1C02)
+#define MMU_ORDERED_NO_CACHE (0x1C02)
 //(0x0C06)
-#define MMU_CACHE_WRITE_THRU    (0x1C0E)
+#define MMU_CACHE_WRITE_THRU (0x1C0E)
 
 extern void InitMMU(void);
 extern int MMUEnabled;

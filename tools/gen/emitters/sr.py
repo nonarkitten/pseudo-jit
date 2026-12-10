@@ -100,7 +100,7 @@ class SrMixin:
             ]
             + self._fc_sync(r)
             + [
-                ldrb(3, 5, o["CPU_IRQ_LEVEL"]),
+                ldrb(3, 5, o["CPU_IRQ_LEVEL_LO"]),
                 cmp_(3, ("imm", 0)),
                 sym(
                     "pjit_irq_sr_r0" if pc_in_r0 else "pjit_irq_sr_i" if self.interp else "pjit_irq_sr_d",

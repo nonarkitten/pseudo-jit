@@ -1,13 +1,16 @@
 /// @file smoke_pred.c
-/// @brief Predicated short branches in blocks (pjit/blk.s, p1_pred / blk_pred): a forward Bcc over one or two plain instructions becomes those instructions under
-///        the inverse condition. A loop that runs long enough to be promoted to a block, with the data changing every iteration so that each branch is taken some
-///        times and not others: Bcc over MOVEQ, MOVE.L, ADDQ, a CLR.W + BSET pair, a store, a MOVE.W load with an ADDA (two instructions), with the condition codes
-///        after the join read by Scc and the X flag of a skipped ADDQ read by ADDX. The registers, SR and the store are compared with the interpreter's; how many
-///        branches were turned into conditional instructions is printed (and must not be 0).
-#include <stdint.h>
-#include "pjit.h"
-#include "mem_be.h"
+/// @brief Predicated short branches in blocks (pjit/blktrans.c, mark_pred / pred): a forward Bcc over one or two plain instructions becomes those instructions
+/// under
+///        the inverse condition. A loop that runs long enough to be promoted to a block, with the data changing every iteration so that each branch is taken
+///        some times and not others: Bcc over MOVEQ, MOVE.L, ADDQ, a CLR.W + BSET pair, a store, a MOVE.W load with an ADDA (two instructions), with the
+///        condition codes after the join read by Scc and the X flag of a skipped ADDQ read by ADDX. The registers, SR and the store are compared with the
+///        interpreter's; how many branches were turned into conditional instructions is printed (and must not be 0). A second program skips a MOVE.L whose N is
+///        read after the join and an ADDA.L after it: the MOVE's flag-setting word is not the last of the run and has two words after it, so the move that puts
+///        it last must not overwrite it.
 #include "blk.h"
+#include "mem_be.h"
+#include "pjit.h"
+#include <stdint.h>
 
 extern void emit_opcode_table(void);
 
@@ -23,11 +26,97 @@ extern void emit_opcode_table(void);
         cmp.l #3,d0 ; bcs.s 7f ; addq.l #1,d5     7: addx.l d0,d5              (X: the CMP's or the ADDQ's)
         cmp.w d0,d7 ; bgt.s 8f ; move.w (a0),d3 ; add.l d0,a1
  8:     move.l a1,d0 ; add.l d0,d4 ; subq.l #1,d7 ; bne loop ; trap #15 */
-static const uint16_t prog[] = {
-    0x2E3C, 0x0000, 0x03E8, 0x7200, 0x7400, 0x7600, 0x7800, 0x7A00, 0x7C00, 0x2007, 0x0280, 0x0000, 0x0003, 0x4A80, 0x6702, 0x7205,
-    0xD481, 0x0C80, 0x0000, 0x0002, 0x6602, 0x2607, 0xD883, 0x0C80, 0x0000, 0x0001, 0x6C02, 0x5E85, 0x0807, 0x0000, 0x6706, 0x4246,
-    0x08C6, 0x0003, 0x4A84, 0x6B02, 0x2084, 0x4A80, 0x6702, 0x72FF, 0x5BC6, 0x0C80, 0x0000, 0x0003, 0x6502, 0x5285, 0xDB80, 0xBE40,
-    0x6E04, 0x3610, 0xD3C0, 0x2009, 0xD880, 0x5387, 0x6600, 0xFFA4, 0x4E4F,
+static const uint16_t prog1[] = {
+    0x2E3C,
+    0x0000,
+    0x03E8,
+    0x7200,
+    0x7400,
+    0x7600,
+    0x7800,
+    0x7A00,
+    0x7C00,
+    0x2007,
+    0x0280,
+    0x0000,
+    0x0003,
+    0x4A80,
+    0x6702,
+    0x7205,
+    0xD481,
+    0x0C80,
+    0x0000,
+    0x0002,
+    0x6602,
+    0x2607,
+    0xD883,
+    0x0C80,
+    0x0000,
+    0x0001,
+    0x6C02,
+    0x5E85,
+    0x0807,
+    0x0000,
+    0x6706,
+    0x4246,
+    0x08C6,
+    0x0003,
+    0x4A84,
+    0x6B02,
+    0x2084,
+    0x4A80,
+    0x6702,
+    0x72FF,
+    0x5BC6,
+    0x0C80,
+    0x0000,
+    0x0003,
+    0x6502,
+    0x5285,
+    0xDB80,
+    0xBE40,
+    0x6E04,
+    0x3610,
+    0xD3C0,
+    0x2009,
+    0xD880,
+    0x5387,
+    0x6600,
+    0xFFA4,
+    0x4E4F,
+};
+/* start: move.l #1000,d7 ; moveq #0,d1-d6
+ loop:  move.l d7,d0 ; and.l #1,d0 ; move.l d7,d2 ; sub.l #500,d2
+        tst.l d0 ; beq.s 9f ; move.l d2,d3 ; adda.l a0,a2
+ 9:     smi d6 ; add.l d6,d5 ; subq.l #1,d7 ; bne loop ; trap #15 */
+static const uint16_t prog2[] = {
+    0x2E3C,
+    0x0000,
+    0x03E8,
+    0x7200,
+    0x7400,
+    0x7600,
+    0x7800,
+    0x7A00,
+    0x7C00,
+    0x2007,
+    0x0280,
+    0x0000,
+    0x0001,
+    0x2407,
+    0x0482,
+    0x0000,
+    0x01F4,
+    0x4A80,
+    0x6704,
+    0x2602,
+    0xD5C8,
+    0x5BC6,
+    0xDA86,
+    0x5387,
+    0x6600,
+    0xFFE0,
+    0x4E4F,
 };
 
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
@@ -36,15 +125,19 @@ static uint8_t scratch[16] __attribute__((aligned(16)));
 static uint8_t stk[1024] __attribute__((aligned(16)));
 static int pass, fail;
 
-struct state { uint32_t d[8], a[7], sr, mem; };
+struct state {
+    uint32_t d[8], a[7], sr, mem;
+};
 
-static void run(struct state *s)
-{
+static void run(struct state *s) {
     for (int i = 0; i < 16; i++) scratch[i] = 0;
-    for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0); pjit_set_an(i, 0); }
+    for (int i = 0; i < 8; i++) {
+        pjit_set_dn(i, 0);
+        pjit_set_an(i, 0);
+    }
     pjit_set_an(0, (uint32_t)scratch);
     pjit_set_an(7, (uint32_t)stk + 960);
-    cpu->ssp = cpu->usp = __builtin_bswap32((uint32_t)stk + 960);
+    cpu->ssp = cpu->usp = BE32((uint32_t)stk + 960);
     pjit_set_sr(0x2700);
     pjit_run((uint16_t *)code);
     for (int i = 0; i < 8; i++) s->d[i] = pjit_get_dn(i);
@@ -53,40 +146,49 @@ static void run(struct state *s)
     s->mem = (uint32_t)scratch[0] << 24 | scratch[1] << 16 | scratch[2] << 8 | scratch[3];
 }
 
-static void check(const char *what, uint32_t got, uint32_t want)
-{
+static void check(const char *what, uint32_t got, uint32_t want) {
     if (got == want) pass++;
-    else { printf("[FAIL] %-10s got %08X want %08X\n", what, got, want); fail++; }
+    else {
+        printf("[FAIL] %-10s got %08X want %08X\n", what, got, want);
+        fail++;
+    }
 }
 
-int main(void)
-{
+/// Runs prog under the interpreter (the reference), then translated, promoted, and from the blocks as they are: everything must agree.
+static void test(const char *name, const uint16_t *prog, unsigned words) {
     struct state ref, got;
-    static const char *dn[] = { "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7" }, *an[] = { "A0", "A1", "A2", "A3", "A4", "A5", "A6" };
-
-    printf("=== PJIT smoke test: predicated short branches ===\n");
-    pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
-    cpu->trap_exit_mask = 0x8000;
-    emit_opcode_table();
-    for (unsigned i = 0; i < sizeof prog / 2; i++) { code[2 * i] = prog[i] >> 8; code[2 * i + 1] = (uint8_t)prog[i]; }
+    static const char *dn[] = {"D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"}, *an[] = {"A0", "A1", "A2", "A3", "A4", "A5", "A6"};
+    for (unsigned i = 0; i < words; i++) {
+        code[2 * i] = prog[i] >> 8;
+        code[2 * i + 1] = (uint8_t)prog[i];
+    }
     pjit_translate_from(0xFFFFFFFFu);
     pjit_cache_flush();
-    run(&ref);                                              // the interpreter: the reference
+    run(&ref);
     pjit_translate_from(XLAT_FROM_DEFAULT);
     pjit_cache_flush();
     uint32_t n0 = pjit_blk.n_pred, no0 = pjit_blk.n_pred_no;
-    for (int r = 0; r < 3; r++) {                           // translated, then promoted, then from the blocks as they are
+    for (int r = 0; r < 3; r++) {
         run(&got);
         for (int i = 0; i < 8; i++) check(dn[i], got.d[i], ref.d[i]);
         for (int i = 0; i < 7; i++) check(an[i], got.a[i], ref.a[i]);
         check("SR", got.sr, ref.sr);
         check("(A0)", got.mem, ref.mem);
     }
-    printf("[PRED] %u branches turned into conditional instructions, %u left as branches (their ARM words did not allow it)\n",
-           pjit_blk.n_pred - n0, pjit_blk.n_pred_no - no0);
+    printf("[PRED] %s: %u branches turned into conditional instructions, %u left as branches (their ARM words did not allow it)\n", name, pjit_blk.n_pred - n0,
+        pjit_blk.n_pred_no - no0);
 #if !defined(BLK_RING_KB) || BLK_RING_KB >= 64
-    check("predicated", pjit_blk.n_pred - n0 > 0, 1);    // (a small ring caps blocks below the size of this loop: then nothing is there to predicate)
+    check("predicated", pjit_blk.n_pred - n0 > 0, 1); // (a small ring caps blocks below the size of this loop: then nothing is there to predicate)
 #endif
+}
+
+int main(void) {
+    printf("=== PJIT smoke test: predicated short branches ===\n");
+    pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
+    cpu->trap_exit_mask = 0x8000;
+    emit_opcode_table();
+    test("the mix", prog1, sizeof prog1 / 2);
+    test("a flag-setting word with two after it", prog2, sizeof prog2 / 2);
     printf("[TEST] %d passed, %d failed\n", pass, fail);
     printf(fail ? "FAIL\n" : "PASS\n");
     return fail ? 1 : 0;

@@ -7,6 +7,7 @@ MEMORY {
     PJIT (rwx) : ORIGIN = 0x1F600000, LENGTH = 0x00800000       /* virtual 0x1F600000 - 0x1FDFFFFF */
 }
 
+
 SECTIONS {
     .text : AT(ADDR(.text) + 0x80000000) {
         *(.text.boot)                       /* the exception vectors first: VBAR = 0x1F600000 */
@@ -25,3 +26,4 @@ SECTIONS {
     .bridge (NOLOAD) : AT(ADDR(.bridge) + 0x80000000) { . = ALIGN(16384); *(.bridge) } > PJIT
     ASSERT(. <= 0x1FE00000, "the PJIT image does not fit in its 8 MB")
 }
+

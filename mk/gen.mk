@@ -9,8 +9,8 @@
 # environment the generator reads
 GENENV = PJIT_BUILD=$(BUILD) PJIT_FC=$(FC_KNOB)
 
-# everything the tables are made from: the generator itself, the opcode tables it reads, and the profiles that weight the DRSR sharing
-GEN_SRC = $(wildcard tools/gen/*.py tools/gen/emitters/*.py) pjit/ext_table.c $(wildcard tools/data/profiles/*.hist)
+# everything the tables are made from: the generator itself (its table of instruction encodings included) and the profiles that weight the DRSR sharing
+GEN_SRC = $(wildcard tools/gen/*.py tools/gen/emitters/*.py) $(wildcard tools/data/profiles/*.hist)
 
 $(GEN) $(HOST) $(QEMUDIR) $(BBB) $(BUNDLES):
 	@mkdir -p $@
@@ -33,7 +33,7 @@ $(GEN)/tables.s: $(GEN_SRC) $(GEN)/asm_offsets.inc $(GEN)/tables.cfg | $(GEN)
 $(GEN)/tables_words.s: $(GEN_SRC) $(GEN)/asm_offsets.inc $(GEN)/tables.cfg | $(GEN)
 	$(GENENV) $(PY) tools/gen/maketables.py --words > $@
 
-# the block translator's tables: block code keeps D0 in r4, the slots and the interpreter keep it in cpu_t (pjit/blk.s)
+# the block translator's tables: block code keeps D0 in r4, the slots and the interpreter keep it in cpu_t (pjit/blktrans.c)
 $(GEN)/btables.s: $(GEN_SRC) $(GEN)/asm_offsets.inc $(GEN)/tables.cfg | $(GEN)
 	$(GENENV) PJIT_D0_R4=1 $(PY) tools/gen/btables.py > $@
 
@@ -52,6 +52,10 @@ listing: $(GEN)/asm_offsets.inc $(GEN_SRC)
 $(HOST)/oracle1: tools/gen/check/oracle1.c golden/mcl68k.c | $(HOST)
 	cc -O1 -Igolden -Iplatform -include golden/shim.h tools/gen/check/oracle1.c golden/mcl68k.c -o $@
 
+# the words the oracle takes as illegal, line A or line F (tools/gen/check/legal_test.py)
+$(HOST)/oracle_legal: tools/gen/check/oracle_legal.c golden/mcl68k.c | $(HOST)
+	cc -O1 -Igolden -Iplatform -include golden/shim.h tools/gen/check/oracle_legal.c golden/mcl68k.c -o $@
+
 # the runtime helper routines the generated sequences branch to (DIV, BCD, MOVEM), linked with the generated tables at a fixed address
 # so that tools/gen/check/sim.py can run them under Unicorn
 $(HOST)/helpers.bin: $(QEMUDIR)/o/pjit/handle_bcd.o $(QEMUDIR)/o/pjit/handle_divw.o $(QEMUDIR)/o/pjit/handle_movem.o $(QEMUDIR)/o/pjit/handle_movem_r4.o $(QEMUDIR)/o/tables.o | $(HOST)
@@ -68,7 +72,8 @@ check-asm: $(QEMUDIR)/o/tables.o $(QEMUDIR)/o/tables_words.o | $(HOST)
 	 $(READELF) -r $(QEMUDIR)/o/tables_words.o | awk 'NF>=5 && $$3 ~ /^R_ARM/ {print $$1, $$3, $$5}' > $(HOST)/_rb.txt; cmp $(HOST)/_ra.txt $(HOST)/_rb.txt
 	@echo "check-asm: GNU as turns the generated mnemonics into exactly the encoder's words (arena, DRSR, relocations)"
 
-check-gen: $(HOST)/helpers.bin $(HOST)/oracle1 $(GEN)/asm_offsets.inc check-asm
+check-gen: $(HOST)/helpers.bin $(HOST)/oracle1 $(HOST)/oracle_legal $(GEN)/asm_offsets.inc check-asm
+	$(PY) tools/gen/check/legal_test.py $(HOST)/oracle_legal
 	$(GENENV) $(PY) tools/gen/check/check_rules.py
 	$(GENENV) JOBS=$(JOBS) $(PY) tools/gen/check/sim_test.py 8
 	$(GENENV) $(PY) tools/gen/check/trap_test.py 8

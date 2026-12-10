@@ -10,18 +10,18 @@
  *     https://gitlab.forge.hefr.ch/embsys/libbbb
  */
 
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "am335x_regs.h"
 
 void InitDMTimer(void) {
     CM_WKUP_TIMER1_CLKCTRL->BIT.MODULEMODE = 2;
-    while(CM_WKUP_TIMER1_CLKCTRL->BIT.IDLEST);
+    while (CM_WKUP_TIMER1_CLKCTRL->BIT.IDLEST);
 
     DMTIMER1_1MS_TIOCP_CFG->BIT.SOFTRESET = 1;
-    while(!(DMTIMER1_1MS_TISTAT->BIT.RESETDONE));
+    while (!(DMTIMER1_1MS_TISTAT->BIT.RESETDONE));
 
     DMTIMER1_1MS_TLDR->LONG = 0;
     DMTIMER1_1MS_TCRR->LONG = 0;
@@ -30,33 +30,27 @@ void InitDMTimer(void) {
     DMTIMER1_1MS_TCLR->BIT.ST = 1;
 }
 
-
+#ifndef BUFFEE_PAYLOAD /* (the payload has no floating point: it links no libgcc) */
 double ReadDMTimerSeconds(void) {
     return ((double)DMTIMER1_1MS_TCRR->LONG) / 24000000.0;
 }
 
+#endif
+
 void WaitUSDMTimer(uint32_t us) {
     uint32_t clocks = us * (24000000 / 1000000) + 1;
-    uint32_t st     = DMTIMER1_1MS_TCRR->LONG;
-    uint32_t sp     = st;
-    while (((sp - st) < clocks)) {
-        sp = DMTIMER1_1MS_TCRR->LONG;
-    }
+    uint32_t st = DMTIMER1_1MS_TCRR->LONG;
+    uint32_t sp = st;
+    while (((sp - st) < clocks)) sp = DMTIMER1_1MS_TCRR->LONG;
 }
 
 void WaitMSDMTimer(uint32_t us) {
     uint32_t clocks = us * (24000000 / 1000) + 1;
-    uint32_t st     = DMTIMER1_1MS_TCRR->LONG;
-    uint32_t sp     = st;
-    while (((sp - st) < clocks)) {
-        sp = DMTIMER1_1MS_TCRR->LONG;
-    }
+    uint32_t st = DMTIMER1_1MS_TCRR->LONG;
+    uint32_t sp = st;
+    while (((sp - st) < clocks)) sp = DMTIMER1_1MS_TCRR->LONG;
 }
 
 void Reset(void) {
     PRM_RSTCTRL->BIT.RST_GLOBAL_COLD_SW = 1;
 }
-
-
-
-

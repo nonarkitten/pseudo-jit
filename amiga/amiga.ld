@@ -22,4 +22,5 @@ SECTIONS {
     }
     /DISCARD/ : { *(.comment) *(.note*) *(.debug*) }
 }
+
 ASSERT(__data_end == __data_start, "amiga.ld: writable data with an initial value (it would keep the previous run's value in a resident copy): make it const, or zero")

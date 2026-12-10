@@ -8,3 +8,4 @@ SECTIONS
     .bss    : { *(.bss*) *(COMMON) }
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) *(.m68k*) }
 }
+

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The `buffee` command (amiga/buffee/) against PJIT's control page (platform/buffee/control.c) on a simulated board (amiga_host.c, mock_board.c): each case runs one
+"""The `buffee` command (amiga/buffee/) through buffee.library and BUFFEE_CONTROL (platform/buffee/control.c) on a simulated board (amiga_host.c, mock_board.c): each case runs one
 command line on the golden 68000 core and checks what it printed, its return code, and what the simulated flash and EEPROM hold afterwards. The images it stores are
 made up here: a "bundle" is LZTB and random bytes, a "Kickstart" has a Kickstart's start, version and checksum and random bytes otherwise.
 The last cases run the resident form (amiga/buffee/resident.S): the RomTag's init adds the command to the resident list, and the command runs from there, several
@@ -36,8 +36,8 @@ def kickstart(size, version=(40, 63)):
 printed = []                                     # everything the command printed: checked for width and stray formats at the end
 
 
-def run(*args, rom=None, res=False, tag=None, nodos=False, uc=None, ver=None, execver=None):
-    cmd = [host, "-f", flash, "-e", eeprom, "-d", work] + (["-r", rom] if rom else []) + (["-V", str(ver)] if ver else []) + (["-X", str(execver)] if execver else []) + (["-T", str(tag)] if tag is not None else []) + (["-N", "1"] if nodos else []) + (["-U", str(uc)] if uc is not None else []) + (["-R", resident] if res else [prog]) + list(args)
+def run(*args, rom=None, res=False, board=True, nodos=False, uc=None, ver=None, execver=None):
+    cmd = [host, "-f", flash, "-e", eeprom, "-d", work] + (["-r", rom] if rom else []) + (["-V", str(ver)] if ver else []) + (["-X", str(execver)] if execver else []) + (["-N", "1"] if nodos else []) + (["-U", str(uc)] if uc is not None else []) + (["-R", resident] if res else (["-L", resident] if board else []) + [prog]) + list(args)
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     printed.append(p.stdout)
     return p.returncode, p.stdout, p.stderr
@@ -72,9 +72,9 @@ print("buffee on the simulated board")
 rc, out, err = run()
 check("status on a blank board", rc == 0 and "  PJIT    empty" in out and "MAPROM=OFF" in out, out + err)
 
-check("... and says the command is not resident (no tag found)", "Resident  no: Kickstart did not find the tag" in out, out)
-rc, out, err = run(tag=1)
-check("a tag that exec found but did not run is told apart", "Resident  no: Kickstart found the tag but did not run it" in out, out)
+check("... and says the command is not resident (the tag found, its init not run)", "Resident  no: Kickstart found the tag but did not run it" in out, out)
+rc, out, err = run(board=False)
+check("an Amiga without a Buffee: buffee.library does not open, nothing changes", rc == 20 and "No Buffee here" in out, out + err)
 
 rc, out, err = run("HELP")
 check("HELP explains the options", rc == 0 and "PJIT=<file>" in out, out)

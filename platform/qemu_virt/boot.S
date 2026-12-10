@@ -13,6 +13,7 @@
  */
 .syntax unified
 .arm
+.include "byteorder.inc"
 .section .text.boot
 
 .global _start
@@ -84,7 +85,7 @@ FIQ_Handler:        MOV     r1, lr
                     B       Fault_Common
 
 Fault_Common:
-        SETEND  LE
+        SETEND_LE
         LDR     sp, =fault_stack_top
         MRS     r2, spsr                /* mode/T/E state at the fault */
         MRC     p15, 0, r3, c6, c0, 0   /* DFAR */
@@ -101,6 +102,17 @@ fault_stack_top:
 .global pjit_irq_entry
 
 _start:
+        .ifdef  PJIT_BE
+        /* A big-endian build: data big-endian from the first load on (code is little-endian in a BE8 image
+         * either way), and SCTLR.EE so that exceptions enter with E=1 and the translation tables are read
+         * big-endian. This is the image's only SETEND. */
+        SETEND  BE
+        MRC     p15, 0, r0, c1, c0, 0
+        ORR     r0, r0, #(1 << 25)
+        MCR     p15, 0, r0, c1, c0, 0
+        ISB
+        .endif
+
         /* Point VBAR at our real vector table (must happen before
          * anything below could fault) */
         LDR     r0, =Entry

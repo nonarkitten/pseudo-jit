@@ -87,6 +87,7 @@ CC = {
     "f": 0,
     "ra": 0,
 }
+
 BCC = {"b" + c for c in CC if c not in ("t", "f")}
 UNCOND = {"bra", "jmp", "jsr", "bsr", "rts", "rte", "rtr", "trap", "illegal", "stop"}
 FAULT = {"divu", "divs", "chk", "trap", "trapv"}
@@ -121,6 +122,7 @@ NOFLAGS = {
     "dbra",
     "dbf",
 }
+
 cache = {}
 
 
@@ -395,6 +397,7 @@ WRITEONLY2 = {
     "ext",
     "swap",
 }
+
 dcache = {}
 
 

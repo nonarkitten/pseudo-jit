@@ -62,6 +62,7 @@ OPS = {
     14: lambda a, b: a & ~b & M32,
     15: lambda a, b: ~b & M32,
 }
+
 LOGICAL = {0, 1, 8, 9, 12, 13, 14, 15}
 COMMUTE = {0: 0, 1: 1, 4: 4, 12: 12, 2: 3, 3: 2}  # and eor add orr: themselves; sub <-> rsb
 EXT = {
@@ -70,6 +71,7 @@ EXT = {
     0x06EF0070: lambda v: v & 0xFF,
     0x06FF0070: lambda v: v & 0xFFFF,
 }
+
 
 
 def mov_imm(rd, v):

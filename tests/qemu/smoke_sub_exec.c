@@ -2,9 +2,9 @@
 /// @brief SUB.L value and carry flag. ARM's carry for a subtract is the
 ///        inverse of 68K's, so this checks the fixup across the boundary
 ///        cases including dst == src.
-#include <stdint.h>
 #include "pjit.h"
 #include "pjit_compat.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -28,8 +28,7 @@ static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 // word14: 0x4E4F  TRAP #15
 static uint16_t m68k_program[15] __attribute__((aligned(4)));
 
-static void write_be16(uint16_t *addr, uint16_t value)
-{
+static void write_be16(uint16_t *addr, uint16_t value) {
     uint8_t *b = (uint8_t *)addr;
     b[0] = (uint8_t)(value >> 8);
     b[1] = (uint8_t)(value & 0xFF);
@@ -37,31 +36,29 @@ static void write_be16(uint16_t *addr, uint16_t value)
 
 /// @brief TRAP #15 handler. D2 is read straight out of cpu_state, and
 ///        needs a byte swap: it was written with ambient E=BE.
-void pjit_test_exit(uint32_t d0)
-{
-    uint32_t d2 = __builtin_bswap32(cpu->d2);
+void pjit_test_exit(uint32_t d0) {
+    uint32_t d2 = BE32(cpu->d2);
     printf("[TEST] D0 = 0x%08X (want 0xFFFFFFFE), D2 = 0x%08X (want 0x00000000 -- bit0/1/2 = case 1/2/3's carry flag wrong)\n", d0, d2);
     printf((d0 == 0xFFFFFFFEu && d2 == 0u) ? "PASS\n" : "FAIL\n");
     qemu_exit();
 }
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: general SUB.L Dn,Dn -- value and carry-flag correctness ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     emit_opcode_table();
 
-    write_be16(&m68k_program[0],  0x7400);
-    write_be16(&m68k_program[1],  0x7005);
-    write_be16(&m68k_program[2],  0x7203);
-    write_be16(&m68k_program[3],  0x9081);
-    write_be16(&m68k_program[4],  0x6402);
-    write_be16(&m68k_program[5],  0x5282);
-    write_be16(&m68k_program[6],  0x7003);
-    write_be16(&m68k_program[7],  0x9081);
-    write_be16(&m68k_program[8],  0x6402);
-    write_be16(&m68k_program[9],  0x5482);
+    write_be16(&m68k_program[0], 0x7400);
+    write_be16(&m68k_program[1], 0x7005);
+    write_be16(&m68k_program[2], 0x7203);
+    write_be16(&m68k_program[3], 0x9081);
+    write_be16(&m68k_program[4], 0x6402);
+    write_be16(&m68k_program[5], 0x5282);
+    write_be16(&m68k_program[6], 0x7003);
+    write_be16(&m68k_program[7], 0x9081);
+    write_be16(&m68k_program[8], 0x6402);
+    write_be16(&m68k_program[9], 0x5482);
     write_be16(&m68k_program[10], 0x7001);
     write_be16(&m68k_program[11], 0x9081);
     write_be16(&m68k_program[12], 0x6502);

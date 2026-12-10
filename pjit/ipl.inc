@@ -16,6 +16,8 @@
 	movt	\ta, #:upper16:PJIT_IPL_GPIO
 98:	ldr	\rl, [\ta]
 	ldr	\tb, [\ta]
+	REV_BE	\rl, \rl                       @ (a device register: little-endian)
+	REV_BE	\tb, \tb
 	eor	\tb, \tb, \rl
 	tst	\tb, #0x1C0
 	bne	98b

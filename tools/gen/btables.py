@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the block translator's tables (build/btables.s): what the asm translator (pjit/blk.s) needs per
+"""Writes the block translator's tables (build/btables.s): what the translator (pjit/blktrans.c) needs per
 opcode, from the same generator sequences the block
 prototype (tools/gen/blockasm.py) uses.
 
@@ -34,11 +34,11 @@ prototype (tools/gen/blockasm.py) uses.
                  `adds rX, rX, #0` goes, another dead flag-setting `adds` loses its S bit, a dead X save goes).
   pjit_bn        the natural-polarity forms (Gen.natural: the compare leaves the ARM's own C, its Bcc swaps CS / CC)
                  as [leader][descriptor] pairs, only for the opcodes that have one: $B000-$BFFF (CMP, CMPA) at
-                 entries 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (pjit/blk.s BN_INDEX).
+                 entries 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (pjit/blktrans.c bn_index).
   pjit_bfr       a bit per opcode, eight to a byte (bit op & 7 of byte op >> 3): whether its sequence reads N Z V C (the natural-polarity check of pass 1).
   pjit_bt_helpers  the helper routines' addresses, by index.
 
-The sequences are the generator's for D0 in r4 (PJIT_D0_R4=1): block code keeps D0 there (pjit/blk.s)."""
+The sequences are the generator's for D0 in r4 (PJIT_D0_R4=1): block code keeps D0 there (pjit/blktrans.c)."""
 
 import sys, os
 
@@ -64,6 +64,7 @@ KIND = {
     "rts": BT_RTS,
     "stop": BT_STOP,
 }
+
 HELPERS = sorted(ba.HELPERS | set(ba.DIV_TAILS))
 
 
@@ -121,7 +122,7 @@ D0 = None
 
 def winfo32(w):
     """The word's entry in pjit_binfo (32 bits): bits 5:0 as winfo; bit 6 the word is a load / store of a D
-    register slot, then bits 19:8 describe it exactly as pjit/blk.s's
+    register slot, then bits 19:8 describe it exactly as pjit/blktrans.c's
     blk_slot does (n | part << 3 | load << 6 | conditional << 7 | rt << 8); bit 30 it is a `bl` / `b` to a
     helper (relocated when copied). Bit 31 of a body's first word:
     some word of the body contains a branch."""
@@ -243,7 +244,7 @@ def build(g):
             bn += entry(BT_PLAIN, nat) if nat else [0, 0]
             # bit 31 of pjit_bv: r4 = the guest address after the instruction before it runs
             trap = any(has_trap(w) for w in ws)
-            # bit 30: the scheduler (pjit/blksched.s) never reorders it: a branch, a call, an svc, an encoding
+            # bit 30: the scheduler (pjit/blksched.c) never reorders it: a branch, a call, an svc, an encoding
             # it does not decode
             nosched = any(unschedulable(w) for v in ws for w in v) or trap
             bt += entry(BT_PLAIN, ws[3])
@@ -299,14 +300,16 @@ def main():
         "\t.global pjit_bt, pjit_bbody, pjit_bv, pjit_bvar, pjit_bvarf, pjit_binfo, pjit_bt_helpers, pjit_bn, pjit_bfr",
         "pjit_bt:",
     ]
-    o += ["\t.word\t" + ", ".join("0x%08X" % w for w in bt[i : i + 8]) for i in range(0, len(bt), 8)]
-    # pjit_bn holds only the opcodes that have a natural form: $B000-$BFFF (CMP, CMPA) at 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (blk.s BN_INDEX)
+    # code is `.inst`, data `.word`: a big-endian (BE8) link stores code little-endian. pjit_bt, pjit_bn and pjit_bvar are [leader][descriptor] pairs.
+    def pairs(ws):
+        return ["\t.inst\t0x%08X\n\t.word\t0x%08X" % (ws[i], ws[i + 1]) for i in range(0, len(ws), 2)]
+
+    o += pairs(bt)
+    # pjit_bn holds only the opcodes that have a natural form: $B000-$BFFF (CMP, CMPA) at 0-4095, $0C00-$0CFF (CMPI) at 4096-4351 (blktrans.c bn_index)
     for op in range(65536):
         assert not bn[2 * op + 1] or op >> 12 == 0xB or op >> 8 == 0x0C, "a natural form outside CMP / CMPA / CMPI: %04X" % op
     bnc = bn[2 * 0xB000 : 2 * 0xC000] + bn[2 * 0x0C00 : 2 * 0x0D00]
-    o += ["pjit_bn:"] + [
-        "\t.word\t" + ", ".join("0x%08X" % w for w in bnc[i : i + 8]) for i in range(0, len(bnc), 8)
-    ]
+    o += ["pjit_bn:"] + pairs(bnc)
     o += (
         ["pjit_bfr:"]
         + [
@@ -316,7 +319,7 @@ def main():
         + ["\t.balign 4"]
     )
     o += ["pjit_bbody:"]
-    o += ["\t.word\t" + ", ".join("0x%08X" % w for w in arena[i : i + 8]) for i in range(0, len(arena), 8)]
+    o += ["\t.inst\t" + ", ".join("0x%08X" % w for w in arena[i : i + 8]) for i in range(0, len(arena), 8)]
     o += ["pjit_binfo:"] + [
         "\t.word\t" + ", ".join("0x%08X" % w for w in infos[i : i + 8]) for i in range(0, len(infos), 8)
     ]
@@ -330,7 +333,7 @@ def main():
     )
     o += (
         ["pjit_bvar:"]
-        + ["\t.word\t" + ", ".join("0x%08X" % w for w in bvar[i : i + 8]) for i in range(0, len(bvar), 8)]
+        + pairs(bvar)
         + ["\t.word\t0"]
     )
     # block code keeps D0 in r4 (mk/gen.mk runs this with PJIT_D0_R4=1): its MOVEM helpers are handle_movem_r4.s's

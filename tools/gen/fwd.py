@@ -107,6 +107,7 @@ RULES = {
     "b": {"w": "uxtb", "h": "uxtb", "sh": "uxtb", "l16": "uxtb", "b": "mov", "sb": "uxtb", "l8": "uxtb"},
     "sb": {"w": "sxtb", "h": "sxtb", "sh": "sxtb", "l16": "sxtb", "b": "sxtb", "sb": "mov", "l8": "sxtb"},
 }
+
 TRACKED = (0, 1, 2, 3)
 
 

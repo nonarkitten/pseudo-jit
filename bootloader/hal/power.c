@@ -41,37 +41,37 @@
  *  OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 
-#include "main.h"
-#include "pinmux.h"
-#include "init.h"
-#include "mmu.h"
+#include "config.h"
 #include "ddr.h"
 #include "flash.h"
-#include "gpmc.h"
 #include "gpak.h"
-#include "config.h"
+#include "gpmc.h"
+#include "init.h"
+#include "main.h"
+#include "mmu.h"
+#include "pinmux.h"
 #include "power.h"
 
-#define PMIC_CNTL_I2C_SLAVE_ADDR       (0x24)
+#define PMIC_CNTL_I2C_SLAVE_ADDR (0x24)
 
-#define PROT_LEVEL_NONE                (0x00)
-#define PROT_LEVEL_1                   (0x01)
-#define PROT_LEVEL_2                   (0x02)
+#define PROT_LEVEL_NONE (0x00)
+#define PROT_LEVEL_1    (0x01)
+#define PROT_LEVEL_2    (0x02)
 
-#define DEFDCDC1                       (0x0E)
-#define DEFDCDC2                       (0x0F)
-#define DEFDCDC3                       (0x10)
+#define DEFDCDC1 (0x0E)
+#define DEFDCDC2 (0x0F)
+#define DEFDCDC3 (0x10)
 
-#define DEFSLEW                        (0x11)
+#define DEFSLEW (0x11)
 
-#define DCDC_GO                        (0x80)
+#define DCDC_GO (0x80)
 
-#define MASK_ALL_BITS                  (0xFF)
-#define PASSWORD_UNLOCK                (0x7D)
-#define PASSWORD                       (0x0B)
+#define MASK_ALL_BITS   (0xFF)
+#define PASSWORD_UNLOCK (0x7D)
+#define PASSWORD        (0x0B)
 
 /**
  *  \brief            - Generic function that can write a TPS65217 PMIC
@@ -98,11 +98,9 @@ void TPS65217RegWrite(uint8_t port_level, uint8_t regOffset, uint8_t dest_val, u
         I2C0ReadCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &regOffset, 1, &value, 1);
         dest_val = (dest_val & mask) | (value & ~(mask));
     }
-    if(port_level > PROT_LEVEL_NONE) {
-        I2C0SendCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &password, 1, &unlock, 1);
-    }
+    if (port_level > PROT_LEVEL_NONE) I2C0SendCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &password, 1, &unlock, 1);
     I2C0SendCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &regOffset, 1, &dest_val, 1);
-    if(port_level == PROT_LEVEL_2) {
+    if (port_level == PROT_LEVEL_2) {
         I2C0SendCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &password, 1, &unlock, 1);
         I2C0SendCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &regOffset, 1, &dest_val, 1);
     }
@@ -110,21 +108,26 @@ void TPS65217RegWrite(uint8_t port_level, uint8_t regOffset, uint8_t dest_val, u
 
 static uint8_t VoltageToDCDC(double voltage) {
     // Maximum voltage
-    if(voltage >= 3.3) return 0x28;
+    if (voltage >= 3.3) return 0x28;
     // Minimum voltage
-    else if(voltage <= 0.9) return 0x00;
+    else if (voltage <= 0.9)
+        return 0x00;
     // < 1.5V bits are 0.025V steps
-    else if(voltage <= 1.5) return 0x18 - (1.5 - voltage) * 40.0;
+    else if (voltage <= 1.5)
+        return 0x18 - (1.5 - voltage) * 40.0;
     // > 1.5V bits are 0.050V steps
-    else return 0x18 + (voltage - 1.5) * 20.0;
+    else
+        return 0x18 + (voltage - 1.5) * 20.0;
 }
 
 static double DCDCtoVoltage(uint8_t reg) {
-    if(reg >= 0x28) return 3.3;
+    if (reg >= 0x28) return 3.3;
     // > 1.5V bits are 0.050V steps
-    else if(reg >= 0x18) return 1.5 + (reg - 0x18) * 0.05;
+    else if (reg >= 0x18)
+        return 1.5 + (reg - 0x18) * 0.05;
     // < 1.5V bits are 0.025V steps
-    else return 1.5 - (0x18 - reg) * 0.025;
+    else
+        return 1.5 - (0x18 - reg) * 0.025;
 }
 
 /*************************************************************************
@@ -143,20 +146,24 @@ int InitPower(PowerRail_t rail, double voltage) {
     uint8_t chipID;
 
     I2C0ReadCmd(PMIC_CNTL_I2C_SLAVE_ADDR, &idAddr, 1, &chipID, 1);
-    if(chipID == 0x72) info("PMIC ID: TPS65217A\n");
-    else if(chipID == 0xF2) info("PMIC ID: TPS65217B\n");
-    else if(chipID == 0xE2) info("PMIC ID: TPS65217C\n");
-    else if(chipID == 0x62) info("PMIC ID: TPS65217D\n");
-    else printf("PMIC ID invalid: %02X\n", chipID);
+    if (chipID == 0x72) info("PMIC ID: TPS65217A\n");
+    else if (chipID == 0xF2)
+        info("PMIC ID: TPS65217B\n");
+    else if (chipID == 0xE2)
+        info("PMIC ID: TPS65217C\n");
+    else if (chipID == 0x62)
+        info("PMIC ID: TPS65217D\n");
+    else
+        printf("PMIC ID invalid: %02X\n", chipID);
 
-    switch(rail) {
+    switch (rail) {
     case RAIL_DCDC1:
-        opRailSelector = DEFDCDC1; if(0)
-    case RAIL_DCDC2:
-        opRailSelector = DEFDCDC2; if(0)
-    default:
-    case RAIL_DCDC3:
-        opRailSelector = DEFDCDC3;
+        opRailSelector = DEFDCDC1;
+        if (0) case RAIL_DCDC2:
+            opRailSelector = DEFDCDC2;
+        if (0) default:
+        case RAIL_DCDC3:
+            opRailSelector = DEFDCDC3;
         opVolSelector = VoltageToDCDC(voltage);
 
         /* set voltage level */
@@ -172,8 +179,8 @@ int InitPower(PowerRail_t rail, double voltage) {
 }
 
 int DetectPMIC(void) {
-    if(I2C0Probe(0x24) && settings.last_boot_good) {
-        if(InitPower(RAIL_DCDC2, settings.pmic_voltage * 0.01)) {
+    if (I2C0Probe(0x24) && settings.last_boot_good) {
+        if (InitPower(RAIL_DCDC2, settings.pmic_voltage * 0.01)) {
             InitMPUPLL(settings.dpll_mul);
             return 1;
         }

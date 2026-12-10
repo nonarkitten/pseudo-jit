@@ -14,7 +14,6 @@ sys.path[:0] = [os.path.join(os.path.dirname(os.path.abspath(__file__)), p) for 
 import tiersim as ts
 import maketables as mt
 
-N = int(sys.argv[1]) if len(sys.argv) > 1 else 25
 T = (
     os.environ.get(
         "TRACES", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "local", "traces")
@@ -66,6 +65,7 @@ def dependent(a, b):
 
 
 def main():
+    N = int(sys.argv[1]) if len(sys.argv) > 1 else 25
     per = {}
     for name, path, be, drop in TRACES:
         if not os.path.exists(path):

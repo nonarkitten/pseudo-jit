@@ -1,6 +1,5 @@
-"""Runs the asm scheduler (pjit/blksched.s) under Unicorn on a list of ARM words: schedule(words, d0) -> the
-rescheduled words, or None if it left them alone.
-Assembles pjit/blksched.s with arm-none-eabi-as / ld on first use."""
+"""Runs the runtime's scheduler (pjit/blksched.c, compiled for the Cortex-A8) under Unicorn on a list of ARM words:
+schedule(words, d0) -> the rescheduled words, or None if it left them alone. Compiles it on first use."""
 
 import os, sys, subprocess, struct
 
@@ -19,11 +18,16 @@ def build(out=None):
     os.makedirs(build_path("host"), exist_ok=True)
     subprocess.check_call(
         [
-            "arm-none-eabi-as",
+            "arm-none-eabi-gcc",
             "-mcpu=cortex-a8",
-            "-I",
-            "pjit",
-            "pjit/blksched.s",
+            "-marm",
+            "-O2",
+            "-ffreestanding",
+            "-nostdlib",
+            "-Ipjit",
+            "-Iplatform",
+            "-c",
+            "pjit/blksched.c",
             "-o",
             build_path("host", "blksched.o"),
         ]
@@ -48,7 +52,7 @@ class Sched:
     def __init__(self, d0):
         syms = build()
         self.entry = syms["blk_sched"]
-        self.size = syms["blk_sched_size"]
+        self.size = 0x2000  # at least sizeof(sched_ws_t)
         blob = open(build_path("host", "blksched.bin"), "rb").read()
         self.uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.uc.mem_map(CODE, (len(blob) + 0xFFFF) & ~0xFFFF)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A trace-driven model of the block runtime (pjit/blk.s) on the Cortex-A8: given a 68K instruction trace and the
+"""A trace-driven model of the block runtime (pjit/blktrans.c, pjit/blk.s) on the Cortex-A8: given a 68K instruction trace and the
 program image it forms the blocks exactly as the
 translator does (decode pass with its caps, backward flag liveness, emit with the liveness variants, the
 extension prefix, load forwarding, the call / RTS / DBcc / Bcc
@@ -532,8 +532,8 @@ class Runtime:
             words += it.words
         if self.opts.get(
             "sched"
-        ):  # the asm scheduler over each run of plain instructions: the run's words go to its first item
-            import sched_asm
+        ):  # the runtime's scheduler over each run of plain instructions: the run's words go to its first item
+            import sched_arm
 
             run = []
 
@@ -541,7 +541,7 @@ class Runtime:
                 nonlocal words
                 if len(run) >= 1:
                     ws = [x for it in run for x in it.words]
-                    res = sched_asm.get(d0)(ws) if len(ws) >= 4 else None
+                    res = sched_arm.get(d0)(ws) if len(ws) >= 4 else None
                     self.sched_runs = getattr(self, "sched_runs", []) + [(ws, res, run[0].pc)]
                     if res is not None:
                         run[0].words = res

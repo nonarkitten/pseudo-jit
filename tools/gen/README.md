@@ -14,8 +14,7 @@ comment (`make listing` writes the whole thing in one file). The tables are byte
 ## The pipeline
 
 ```
-optab_rows.py   which emitter handles which opcode           (data: (mask, value, 'emit_NAME') rows, later rows win)
-optab.py        applies the rows -> winner[opcode] = 'emit_NAME'   (numpy)
+isa.py          every instruction encoding, one row per form       -> per opcode: the emitter, the extension-word classes (illegal = no row)
 arm32.py        ARM instruction encoders: add(), ldr(), bx(), ... -> 32-bit words (no assembler)
 gen.py          Gen.generate(opcode) -> the ARM word sequence for one opcode (dispatch, D0 coalescing)
 emitters/       the emitters: one mixin per instruction group, assembled into Gen
@@ -33,7 +32,7 @@ paths.py        where the build puts files (PJIT_BUILD, set by make)
 
 ### The emitters (`emitters/`)
 
-`gen.Gen` is these mixins plus the dispatcher. A method named `emit_<NAME>` is an emitter that `optab_rows.py` names; the others are helpers shared inside a group.
+`gen.Gen` is these mixins plus the dispatcher. A method named `emit_<NAME>` is an emitter that `isa.py` names; the others are helpers shared inside a group.
 
 | module | holds |
 |---|---|
@@ -61,7 +60,7 @@ are experiments, off by default.
 ## Checking a change
 
 ```
-make check-gen          check-asm (GNU as re-derives every word from the text) + check_rules + sim_test + trap_test + variant_test
+make check-gen          check-asm (GNU as re-derives every word from the text) + legal_test + check_rules + sim_test + trap_test + variant_test
 make test               the QEMU smoke tests
 tools/gen/check/*.py    the rest, run by hand: flagmeta + dce_test (dead-flag elimination), fold_test, alloc_test, rox_test, known_test, block_test, audit
 ```
@@ -73,7 +72,7 @@ model (`check/model68k.py`). `PJIT_STATS=1 tools/gen/maketables.py` prints the D
 
 | directory | contents |
 |---|---|
-| `tools/gen/` | the generator proper (above) + `known.py` / `a7.py` (static stack analysis the block assembler uses) + `sched_asm.py` (runs the asm scheduler under Unicorn) |
+| `tools/gen/` | the generator proper (above) + `known.py` / `a7.py` (static stack analysis the block assembler uses) + `sched_arm.py` (runs the runtime's scheduler under Unicorn) |
 | `tools/gen/emitters/` | the instruction emitters |
-| `tools/gen/check/` | tests: `sim.py` (Unicorn harness), `sim_test.py`, `trap_test.py`, `variant_test.py`, `rox_test.py`, `dce_test.py`, `fold_test.py`, `alloc_test.py`, `known_test.py`, `sched_test.py`, `block_test.py`, `check_rules.py`, `audit.py`, `flagmeta.py`, `model68k.py`, `oracle1.c` |
+| `tools/gen/check/` | tests: `sim.py` (Unicorn harness), `sim_test.py`, `trap_test.py`, `legal_test.py` (with `oracle_legal.c`), `variant_test.py`, `rox_test.py`, `dce_test.py`, `fold_test.py`, `alloc_test.py`, `known_test.py`, `sched_test.py`, `block_test.py`, `check_rules.py`, `audit.py`, `flagmeta.py`, `model68k.py`, `oracle1.c` |
 | `tools/study/` | trace-driven models and measurements ([../../docs/tools.md](../../docs/tools.md)) |

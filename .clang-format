@@ -1,0 +1,20 @@
+BasedOnStyle: LLVM
+
+AlignAfterOpenBracket: false
+AlignConsecutiveBitFields: Consecutive
+AlignConsecutiveMacros: Consecutive
+AllowShortBlocksOnASingleLine: Always
+AllowShortIfStatementsOnASingleLine: Always
+AllowShortLoopsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: None
+BreakAfterOpenBracketBracedList: true
+BreakBeforeBraces: Attach
+BreakBeforeCloseBracketBracedList: true
+ColumnLimit: 160
+ContinuationIndentWidth: 4
+Cpp11BracedListStyle: true
+IndentWidth: 4
+MaxEmptyLinesToKeep: 1
+InsertBraces: false
+RemoveBracesLLVM: true
+UseTab: Never

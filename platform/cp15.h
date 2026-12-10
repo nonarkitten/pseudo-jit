@@ -58,5 +58,4 @@ extern void CP15BranchPredictionEnable(void);
 extern void CP15DomainAccessClientSet(void);
 extern void CP15TtbCtlTtb0Config(void);
 
-
 #endif /* CP15_H_ */

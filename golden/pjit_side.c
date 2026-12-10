@@ -8,39 +8,43 @@
 ///        reference, not a smoke test with its own hand-picked expected
 ///        values, and it is a superset of what several of those already
 ///        cover.
-#include <stdint.h>
 #include "pjit.h"
+#include <stdint.h>
 
 #include "cases.h"
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
 
-static uint8_t  ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
-static uint16_t progmem[32768u/2] __attribute__((aligned(32768u)));
+static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
+static uint16_t progmem[32768u / 2] __attribute__((aligned(32768u)));
 
-static void wbe(uint16_t *a, uint16_t v) { ((uint8_t*)a)[0] = v >> 8; ((uint8_t*)a)[1] = v; }
+static void wbe(uint16_t *a, uint16_t v) {
+    ((uint8_t *)a)[0] = v >> 8;
+    ((uint8_t *)a)[1] = v;
+}
 
-#define NCASES 2000         // WORDS_PER_CASE * NCASES must stay within
-                            // progmem's 32768u words.
-#define WORDS_PER_CASE 16   // 8 used, generous headroom -- see smoke_bcd_exec.c's
-                            // and smoke_movep_exec.c's notes on why an
-                            // underestimate here corrupts the *next* case
-                            // silently rather than failing loudly.
+#define NCASES                                                                                                                                                 \
+    2000 // WORDS_PER_CASE * NCASES must stay within
+         // progmem's 32768u words.
+#define WORDS_PER_CASE                                                                                                                                         \
+    16 // 8 used, generous headroom -- see smoke_bcd_exec.c's
+       // and smoke_movep_exec.c's notes on why an
+       // underestimate here corrupts the *next* case
+       // silently rather than failing loudly.
 
 uint32_t saved_sp;
 
-static void run_case(uint32_t e, uint32_t np, uint32_t stk)
-{
-    uint8_t *stop = (uint8_t *)(e + np * 2);        // TRAP #15 after the case ends pjit_run()
-    stop[0] = 0x4E; stop[1] = 0x4F;
+static void run_case(uint32_t e, uint32_t np, uint32_t stk) {
+    uint8_t *stop = (uint8_t *)(e + np * 2); // TRAP #15 after the case ends pjit_run()
+    stop[0] = 0x4E;
+    stop[1] = 0x4F;
     pjit_set_an(7, stk);
     pjit_cache_flush();
     (void)pjit_run((uint16_t *)e);
 }
 
-int main(void)
-{
+int main(void) {
     uint32_t seed = 0x9E3779B9u;
 
     printf("=== PJIT golden-oracle side (seed=%08X, %u cases) ===\n", seed, (unsigned)NCASES);
@@ -48,7 +52,7 @@ int main(void)
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     emit_opcode_table();
 
-    for (uint32_t i = 0; i < sizeof(progmem)/2; i++) wbe(&progmem[i], 0x4E71); // NOP fill
+    for (uint32_t i = 0; i < sizeof(progmem) / 2; i++) wbe(&progmem[i], 0x4E71); // NOP fill
 
     static uint32_t stk[64] __attribute__((aligned(8)));
     uint32_t stk_top = (uint32_t)&stk[64];
@@ -102,8 +106,7 @@ int main(void)
         // result.
         uint16_t sr = (uint16_t)pjit_get_dn(2);
 
-        printf("case %5u: %-4s.%-2d a=%08X b=%08X D0=%08X D1=%08X SR=%04X\n",
-               i, golden_family_names[c.fam], c.size, c.a, c.b, d0, d1, sr);
+        printf("case %5u: %-4s.%-2d a=%08X b=%08X D0=%08X D1=%08X SR=%04X\n", i, golden_family_names[c.fam], c.size, c.a, c.b, d0, d1, sr);
     }
 
     qemu_exit();

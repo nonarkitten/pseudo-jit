@@ -10,7 +10,7 @@ dispatcher.
     sr.py       SR / CCR / USP, RTE STOP RESET
     complex.py  DIV LINK UNLK PEA MOVEP MOVEM ABCD SBCD NBCD CHK TAS
 
-A method named `emit_<NAME>` is the emitter that tools/gen/optab_rows.py names for some opcodes; the other
+A method named `emit_<NAME>` is the emitter that tools/gen/isa.py names for some opcodes; the other
 methods are the helpers they
 share.  Conventions (registers, flags, the packed EA) are described at the top of gen.py.
 """

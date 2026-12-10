@@ -12,7 +12,7 @@ straight ARM block.
                RTS that is not an inlined one end the block the same way.
    liveness    backward over the items, two flag groups (N Z V C, and X in the GE flags), a real control-flow graph for the forward branches; a back-edge, an exit and
                every other end of the block want everything
-   emit        per instruction: the prefix that leaves the source / destination extension value in r1 / r2 (as pjit_fill does), then the generator's sequence cut down
+   emit        per instruction: the prefix that leaves the source / destination extension value in r1 / r2 (as the slot fill does), then the generator's sequence cut down
                by tools/gen/armdce.py for what is wanted after it, its `bx lr` dropped and its conditional
                `bx<cc> lr` turned into branches to the end;
                exits are stubs `movw/movt r0,#target ; b pjit_goto` after the code. DBcc tests its counter
@@ -75,6 +75,7 @@ HELPERS = {
     "r2m_word",
     "r2m_long",
 }
+
 
 
 def sext(v, bits):
@@ -196,8 +197,8 @@ def decode(mem, pc):
             i.kind = "stop"
     elif op == 0x4E75:
         i.kind = "rts"
-    elif op in (0x4E73, 0x4E77, 0x4E76, 0x4E72, 0x4E70) or op & 0xFFF0 == 0x4E40 or hi in (0xA, 0xF):
-        i.kind = "stop"  # RTE RTR TRAPV STOP RESET TRAP, line A / F
+    elif op in (0x4E73, 0x4E77, 0x4E76, 0x4E72, 0x4E70, 0x7300, 0x7301) or op & 0xFFF0 == 0x4E40 or hi in (0xA, 0xF):
+        i.kind = "stop"  # RTE RTR TRAPV STOP RESET TRAP, NF_ID / NF_CALL (they go on through the router), line A / F
     return i
 
 
@@ -851,10 +852,10 @@ def build(
                 peaks.append(peak)
             else:
                 peaks.append(None)
-        if sched:  # the asm scheduler (pjit/blksched.s) under Unicorn
-            import sched_asm
+        if sched:  # the runtime's scheduler (pjit/blksched.c) under Unicorn
+            import sched_arm
 
-            res = sched_asm.get(d0)([w for w in cur])
+            res = sched_arm.get(d0)([w for w in cur])
             if res is not None:
                 words_ = res
         out.extend(words_)

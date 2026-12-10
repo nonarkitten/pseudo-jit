@@ -1,9 +1,9 @@
 /// @file smoke_loop_exec.c
 /// @brief A real backward-branch loop (SUBQ.L / BNE.S), run to
 ///        completion.
-#include <stdint.h>
 #include "pjit.h"
 #include "pjit_compat.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
@@ -17,8 +17,7 @@ static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 //   word3: 0x4E4F  TRAP #15
 static uint16_t m68k_program[4] __attribute__((aligned(4)));
 
-static void write_be16(uint16_t *addr, uint16_t value)
-{
+static void write_be16(uint16_t *addr, uint16_t value) {
     uint8_t *b = (uint8_t *)addr;
     b[0] = (uint8_t)(value >> 8);
     b[1] = (uint8_t)(value & 0xFF);
@@ -26,15 +25,13 @@ static void write_be16(uint16_t *addr, uint16_t value)
 
 // See smoke_branch_exec.c's header for why TRAP #15 is used instead of a
 // patched BX LR to end the test.
-void pjit_test_exit(uint32_t d0)
-{
+void pjit_test_exit(uint32_t d0) {
     printf("[TEST] D0 = 0x%08X (want 0x00000000 -- loop must run exactly 3 times)\n", d0);
     printf(d0 == 0u ? "PASS\n" : "FAIL\n");
     qemu_exit();
 }
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: SUBQ/BNE.S backward-branch loop -- real trampoline execution ===\n");
 
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));

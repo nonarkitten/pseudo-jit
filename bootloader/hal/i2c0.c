@@ -13,8 +13,8 @@
  *     Copyright 2015 University of Applied Sciences Western Switzerland / Fribourg
  *     https://gitlab.forge.hefr.ch/embsys/libbbb
  */
-#include <stdio.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "am335x_regs.h"
@@ -46,14 +46,13 @@ void I2C0Init(uint32_t bus_speed) {
     /*Enable Func Clock*/
     CM_WKUP_I2C0_CLKCTRL->BIT.MODULEMODE = 2;
     /*Wait clocks to get active*/
-    while(CM_WKUP_I2C0_CLKCTRL->BIT.IDLEST ||
-        CM_WKUP_L4WKUP_CLKCTRL->BIT.IDLEST);
+    while (CM_WKUP_I2C0_CLKCTRL->BIT.IDLEST || CM_WKUP_L4WKUP_CLKCTRL->BIT.IDLEST);
 
     /*Reset I2C0 module*/
-    I2C0_SYSC->BIT.SRST  = 1;
-    while(I2C0_SYSC->BIT.SRST);
+    I2C0_SYSC->BIT.SRST = 1;
+    while (I2C0_SYSC->BIT.SRST);
     /*Disable auto idle*/
-    I2C0_SYSC->BIT.AUTOIDLE  = 0;
+    I2C0_SYSC->BIT.AUTOIDLE = 0;
     /*Prescaler set to 2. ICLK is 24MHz*/
     I2C0_PSC->LONG = (SYSTEM_CLOCK / INTERNAL_CLOCK) - 1;
     /*Set SCLL */
@@ -67,8 +66,8 @@ void I2C0Init(uint32_t bus_speed) {
     CM_WKUP_CLKSTCTRL->BIT.CLKTRCTRL = 2;
     CM_WKUP_CONTROL_CLKCTRL->BIT.MODULEMODE = 2;
     /*Wait clock to get active*/
-    while(CM_WKUP_CONTROL_CLKCTRL->BIT.IDLEST);
-    
+    while (CM_WKUP_CONTROL_CLKCTRL->BIT.IDLEST);
+
     /*I2C0 Enable*/
     I2C0_CON->BIT.I2C_EN = 1;
 
@@ -92,7 +91,7 @@ void I2C0Init(uint32_t bus_speed) {
  * Description: Sends data to slave
  *
  *************************************************************************/
-int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const uint8_t* data, uint32_t cntr) {
+int32_t I2C0SendCmd(uint32_t slave, const uint8_t *cmd, uint32_t cmd_len, const uint8_t *data, uint32_t cntr) {
     int status = 0;
 
     /*Set Slave Addr*/
@@ -105,18 +104,16 @@ int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const
     I2C0_CON->LONG = CON_I2C_EN | CON_TRX | CON_MST;
 
     /*Check for bus busy*/
-    while(I2C0_IRQSTATUS_RAW->BIT.BB);
+    while (I2C0_IRQSTATUS_RAW->BIT.BB);
 
     /*Start command*/
     I2C0_CON->LONG |= CON_STT;
 
-    while(cntr || cmd_len) {
-        if(I2C0_IRQSTATUS_RAW->BIT.NACK
-        || I2C0_IRQSTATUS_RAW->BIT.AL
-        ) break;
+    while (cntr || cmd_len) {
+        if (I2C0_IRQSTATUS_RAW->BIT.NACK || I2C0_IRQSTATUS_RAW->BIT.AL) break;
 
-        if(I2C0_IRQSTATUS_RAW->BIT.XRDY) {
-            if(cmd_len) {
+        if (I2C0_IRQSTATUS_RAW->BIT.XRDY) {
+            if (cmd_len) {
                 I2C0_DATA->BIT.DATA = *cmd++;
                 cmd_len--;
             } else {
@@ -124,9 +121,9 @@ int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const
                 cntr--;
             }
             I2C0_IRQSTATUS->BIT.XRDY = 1;
-            if(cntr==0 && cmd_len==0) {
+            if (cntr == 0 && cmd_len == 0) {
                 /*Wait for bus access*/
-                while(!I2C0_IRQSTATUS_RAW->BIT.ARDY);
+                while (!I2C0_IRQSTATUS_RAW->BIT.ARDY);
                 I2C0_IRQSTATUS->BIT.ARDY = 1;
             }
         }
@@ -135,7 +132,7 @@ int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const
     /*Stop command*/
     I2C0_CON->LONG |= CON_STP;
     /*Wait for bus stop (free)*/
-    while(!I2C0_IRQSTATUS_RAW->BIT.BF);
+    while (!I2C0_IRQSTATUS_RAW->BIT.BF);
     /*Flush FIFO*/
     I2C0_BUF->BIT.RXFIFO_CLR = 1;
     I2C0_BUF->BIT.TXFIFO_CLR = 1;
@@ -145,7 +142,6 @@ int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const
     I2C0_CNT->BIT.DCOUNT = 0;
     return cntr == 0;
 }
-
 
 /*************************************************************************
  * Function Name: I2C0Read
@@ -159,8 +155,7 @@ int32_t  I2C0SendCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, const
  * Description:  Reads data from slave
  *
  *************************************************************************/
-int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8_t* data, uint32_t cntr)
-{
+int32_t I2C0ReadCmd(uint32_t slave, const uint8_t *cmd, uint32_t cmd_len, uint8_t *data, uint32_t cntr) {
     /*Set Slave Addr*/
     I2C0_SA->BIT.SA = slave;
     /*Set data count*/
@@ -171,17 +166,15 @@ int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8
     I2C0_CON->LONG = CON_I2C_EN | CON_TRX | CON_MST;
 
     /*Check for bus busy*/
-    while(I2C0_IRQSTATUS_RAW->BIT.BB);
+    while (I2C0_IRQSTATUS_RAW->BIT.BB);
 
     /*Start command*/
     I2C0_CON->LONG |= CON_STT;
 
-    while(cmd_len) {
-        if(I2C0_IRQSTATUS_RAW->BIT.NACK
-        || I2C0_IRQSTATUS_RAW->BIT.AL
-        ) break;
+    while (cmd_len) {
+        if (I2C0_IRQSTATUS_RAW->BIT.NACK || I2C0_IRQSTATUS_RAW->BIT.AL) break;
 
-        if(I2C0_IRQSTATUS_RAW->BIT.XRDY) {
+        if (I2C0_IRQSTATUS_RAW->BIT.XRDY) {
             I2C0_DATA->BIT.DATA = *cmd++;
             cmd_len--;
             I2C0_IRQSTATUS->BIT.XRDY = 1;
@@ -189,7 +182,7 @@ int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8
     }
 
     /*Wait for bus access*/
-    while(!I2C0_IRQSTATUS_RAW->BIT.ARDY);
+    while (!I2C0_IRQSTATUS_RAW->BIT.ARDY);
     I2C0_IRQSTATUS->BIT.ARDY = 1;
 
     /*Set data count*/
@@ -197,18 +190,16 @@ int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8
     /*Restart command in read mode*/
     I2C0_CON->LONG = (I2C0_CON->LONG | CON_STT | CON_STP) & ~CON_TRX;
 
-    while(cntr) {
-        if(I2C0_IRQSTATUS_RAW->BIT.NACK
-        || I2C0_IRQSTATUS_RAW->BIT.AL
-        ) break;
+    while (cntr) {
+        if (I2C0_IRQSTATUS_RAW->BIT.NACK || I2C0_IRQSTATUS_RAW->BIT.AL) break;
 
-        if(I2C0_IRQSTATUS_RAW->BIT.RRDY) {
+        if (I2C0_IRQSTATUS_RAW->BIT.RRDY) {
             *data++ = I2C0_DATA->BIT.DATA;
             I2C0_IRQSTATUS->BIT.RRDY = 1;
             cntr--;
-            if(!cntr) {
+            if (!cntr) {
                 /*Wait for bus access*/
-                while(!I2C0_IRQSTATUS_RAW->BIT.ARDY);
+                while (!I2C0_IRQSTATUS_RAW->BIT.ARDY);
                 I2C0_IRQSTATUS->BIT.ARDY = 1;
             }
         }
@@ -217,7 +208,7 @@ int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8
     // /*Stop command*/
     // I2C0_CON->LONG |= CON_STP;
     /*Wait for bus stop (free)*/
-    while(!I2C0_IRQSTATUS_RAW->BIT.BF);
+    while (!I2C0_IRQSTATUS_RAW->BIT.BF);
     /*Flush FIFO*/
     I2C0_BUF->BIT.RXFIFO_CLR = 1;
     I2C0_BUF->BIT.TXFIFO_CLR = 1;
@@ -238,7 +229,7 @@ int32_t  I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len, uint8
  * Description:  Checks if slave is present
  *
  *************************************************************************/
-int32_t  I2C0Probe(uint32_t slave) {
+int32_t I2C0Probe(uint32_t slave) {
     int present = 0;
     /*Set Slave Addr*/
     I2C0_SA->BIT.SA = slave;
@@ -250,26 +241,24 @@ int32_t  I2C0Probe(uint32_t slave) {
     I2C0_CON->LONG = CON_I2C_EN | CON_MST;
 
     /*Check for bus busy*/
-    while(I2C0_IRQSTATUS_RAW->BIT.BB);
+    while (I2C0_IRQSTATUS_RAW->BIT.BB);
 
     /*Start command*/
     I2C0_CON->LONG |= CON_STT | CON_STP;
 
-    while(1) {
-        if(I2C0_IRQSTATUS_RAW->BIT.NACK
-        || I2C0_IRQSTATUS_RAW->BIT.AL
-        ) break;
-        if(I2C0_IRQSTATUS_RAW->BIT.RRDY) {
+    while (1) {
+        if (I2C0_IRQSTATUS_RAW->BIT.NACK || I2C0_IRQSTATUS_RAW->BIT.AL) break;
+        if (I2C0_IRQSTATUS_RAW->BIT.RRDY) {
             (void)I2C0_DATA->BIT.DATA;
             /*Wait for bus access*/
-            while(!I2C0_IRQSTATUS_RAW->BIT.ARDY);
+            while (!I2C0_IRQSTATUS_RAW->BIT.ARDY);
             present = 1;
             break;
         }
     }
 
     /*Wait for bus stop (free)*/
-    while(!I2C0_IRQSTATUS_RAW->BIT.BF);
+    while (!I2C0_IRQSTATUS_RAW->BIT.BF);
     /*Flush FIFO*/
     I2C0_BUF->BIT.RXFIFO_CLR = 1;
     I2C0_BUF->BIT.TXFIFO_CLR = 1;
@@ -280,5 +269,3 @@ int32_t  I2C0Probe(uint32_t slave) {
 
     return present;
 }
-
-

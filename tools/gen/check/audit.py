@@ -32,6 +32,7 @@ WARTS = {
 }
 
 
+
 def load_hist(path):
     h = collections.Counter()
     for l in open(path):
@@ -50,6 +51,7 @@ H = {
     "dhry": load_hist("tools/data/profiles/dhrystone.hist"),
     "tb": load_hist("tools/data/profiles/tinybasic_sieve.hist"),
 }
+
 g = Gen(read_offsets())
 
 

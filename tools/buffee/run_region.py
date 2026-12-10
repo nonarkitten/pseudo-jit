@@ -6,12 +6,12 @@ REGION  the menu's Settings, Fast RAM syntax: '0' = no region (all guest RAM on 
 '200000/8BF' = the Kipper's RAM on the bus, translated, unpaced, '200000/8BIF' = bus,
         interpret-only (the setting for a Kipper2k); '-' = leave the stored setting alone.
 --pace N  Settings, Pace (0 = no pacing governor).  --esc-after S  sends ESC x3 after S seconds (the payload's report,
-e.g. for buffee_boot).  --end MARKER  stop when the payload printed MARKER and the menu is back.
+e.g. for buffee_boot); --esc-file F sends it once the file F exists (a session at the Amiga that ends when its user says so).  --end MARKER  stop when the payload printed MARKER and the menu is back.
 Unlike run_local.py this never sends ESC to find the menu: the board must already be at the bootloader menu
 (ESC during a boot also stops it at the menu).
 """
 
-import time, sys, argparse
+import os, time, sys, argparse
 from uart import add_port_argument, default_port, open_port, xmodem_send
 
 ap = argparse.ArgumentParser()
@@ -20,6 +20,7 @@ ap.add_argument("bundle")
 ap.add_argument("seconds", nargs="?", type=float, default=90)
 ap.add_argument("--pace", type=int)
 ap.add_argument("--esc-after", type=float)
+ap.add_argument("--esc-file")
 ap.add_argument("--end")
 add_port_argument(ap)
 a = ap.parse_args()
@@ -82,10 +83,11 @@ while time.time() - t0 < a.seconds:
         buf += t
         if a.end and a.end in buf and "Ready" in buf.split(a.end)[-1]:
             break
-    if a.esc_after is not None and not esc and time.time() - t0 > a.esc_after:
+    if not esc and ((a.esc_after is not None and time.time() - t0 > a.esc_after) or (a.esc_file and os.path.exists(a.esc_file))):
         s.write(b"\x1b\x1b\x1b")
-        esc = True
+        esc = time.time()
+        buf += "\n<<< ESC x3 >>>"
         print("\n<<< ESC x3 >>>", flush=True)
-    if esc and "Ready" in buf.split("<<< ESC")[-1] and time.time() - t0 > (a.esc_after or 0) + 3:
+    if esc and "Ready" in buf.split("<<< ESC")[-1] and time.time() - esc > 3:
         break
 print("\n--- end (settings were RAM-only: reboot the board to drop them) ---")

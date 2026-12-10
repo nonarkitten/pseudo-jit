@@ -114,7 +114,7 @@ class AluMixin:
         if self.natural and apply_flags and op == "cmp" and regS != regD:
             # the ARM flags in their natural polarity (C = no borrow: the 68K C is the opposite), for a
             # compare whose flags the next Bcc is the only reader of
-            # (pjit/blk.s swaps CS / CC and uses the ARM HI / LS directly): no `mvn` / `mvns` pair around the
+            # (pjit/blktrans.c swaps CS / CC and uses the ARM HI / LS directly): no `mvn` / `mvns` pair around the
             # flag-setting add
             if fold:
                 t = next(r for r in (0, 1, 3) if r not in (regS, regD))

@@ -9,7 +9,7 @@ scratch; r1 / r2 hold the source / destination extension value (an immediate, an
 import os
 import re
 
-import optab
+import isa
 from arm32 import *
 from paths import asm_offsets_path
 from emitters.base import Seq, D0_R4, FC_GPIO
@@ -39,7 +39,7 @@ def read_offsets(path=None):
 class Gen(EAMixin, AluMixin, ShiftMixin, MiscMixin, XopsMixin, FlowMixin, SrMixin, ComplexMixin):
     """Generates the ARM sequence for any 68000 opcode: `Gen(offsets).generate(opcode)`.  The emitters are the
     mixins; this class holds the
-    state they share (the offsets of cpu_t, the winner table of optab_rows.py) and the dispatch."""
+    state they share (the offsets of cpu_t, the emitter of each opcode, from isa.py) and the dispatch."""
 
     interp = False
 
@@ -64,7 +64,7 @@ class Gen(EAMixin, AluMixin, ShiftMixin, MiscMixin, XopsMixin, FlowMixin, SrMixi
         self.SCRATCH = offsets["CPU_SCRATCH"]
         self.D0 = offsets["CPU_D0"]
         self.XB = offsets["CPU_SR"] + 1
-        self.winner = optab.load()
+        self.winner = isa.load()[0]
         self.table = {}
         for n in dir(self):
             if n.startswith("emit_"):
@@ -72,7 +72,7 @@ class Gen(EAMixin, AluMixin, ShiftMixin, MiscMixin, XopsMixin, FlowMixin, SrMixi
 
     def generate(self, op, interp=False):
         """The sequence for an opcode, or None if this generator does not implement its emitter yet."""
-        name = self.winner[op] or "emit_ILLEGAL"  # an opcode no row claims is illegal
+        name = self.winner[op] or "emit_ILLEGAL"  # an opcode no row of isa.py claims is illegal
         fn = self.table.get(name)
         self.interp = interp
         try:

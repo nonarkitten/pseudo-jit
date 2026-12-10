@@ -1,6 +1,7 @@
 @ BeagleBone boot: entered from U-Boot (`go 0x82000000`) in SVC mode, little-endian, IRQs off, MMU and caches in whatever state U-Boot left.
 @ Saves everything U-Boot needs back (callee-saved registers, sp, lr, CPSR and the CP15 state we are about to change), sets up our
 @ own vectors and stacks, and calls bbb_init() (MMU, caches, log, watchdog, cycle counter), then main(). bbb_return gives the CPU back.
+        .include "byteorder.inc"
         .syntax unified
         .arm
         .section .text.boot
@@ -44,7 +45,7 @@ FIQ_Handler:        MOV     r1, lr
                     B       Fault_Common
 
 Fault_Common:
-        SETEND  LE
+        SETEND_LE
         LDR     sp, =fault_stack_top
         STMDB   sp!, {r0-r12}           @ r0 = fault type, r1 = lr, the rest as the faulting code had them
         MRS     r2, spsr                @ mode/T/E state at the fault
@@ -57,9 +58,16 @@ Fault_Common:
 
 _start:
         @ ---- save U-Boot's state ------------------------------------------------------------------------------------------
+        @ A big-endian image runs E=BE from here on (its one SETEND); bbb_init sets SCTLR.EE with its own page table (bbb.c).
+        .ifdef  PJIT_BE
+        SETEND  BE
+        .endif
         LDR     r12, =uboot_ctx
         STMIA   r12!, {r4-r11, sp, lr}          @ 10 words
         MRS     r0, cpsr
+        .ifdef  PJIT_BE
+        BIC     r0, r0, #(1 << 9)               @ the caller's E, clear (the SETEND above set it)
+        .endif
         MRC     p15, 0, r1, c1, c0, 0           @ SCTLR
         MRC     p15, 0, r2, c1, c0, 1           @ ACTLR
         MRC     p15, 0, r3, c2, c0, 0           @ TTBR0
@@ -105,7 +113,7 @@ _start:
         @ Called last, with the data cache already cleaned (bbb_exit does that). Any mode, any endianness.
 bbb_return:
         MSR     cpsr_c, #MODE_SVC | I_F_BIT
-        SETEND  LE
+        SETEND_LE
         LDR     r12, =uboot_ctx
         ADD     r12, r12, #40
         LDMIA   r12, {r1-r7}                    @ r1 cpsr, r2 sctlr, r3 actlr, r4 ttbr0, r5 ttbcr, r6 dacr, r7 vbar
@@ -129,9 +137,11 @@ bbb_return:
         ISB
         MCR     p15, 0, r2, c1, c0, 0           @ SCTLR: U-Boot's MMU and caches back
         ISB
-        MSR     cpsr_fsxc, r1                   @ U-Boot's mode, flags, interrupt masks, E = 0
+        ORR     r2, r1, #I_F_BIT
+        MSR     cpsr_c, r2                      @ U-Boot's mode, interrupts still masked, E as it is
         LDR     r12, =uboot_ctx
-        LDMIA   r12, {r4-r11, sp, lr}
+        LDMIA   r12, {r4-r11, sp, lr}           @ (that mode's sp and lr)
+        MSR     cpsr_fsxc, r1                   @ its flags, interrupt masks and E = 0: the last thing, as a big-endian image reads everything it saved E=BE
         BX      lr                              @ r0 = the exit code: `go` returns
 
         .ltorg

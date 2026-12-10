@@ -2,6 +2,7 @@
 @ Saves everything U-Boot needs back (callee-saved registers, sp, lr, the other modes' stack pointers, CPSR and the CP15 state we are about to change), sets up our
 @ own vectors and stacks, and calls bbb_init() (MMU, caches, log, watchdog, cycle counter), then main(). bbb_return gives the CPU back.
 #include "buffee.h"
+        .include "byteorder.inc"
         .syntax unified
         .arm
         .section .text.boot
@@ -29,6 +30,11 @@ Entry:
         B       .                       @ 0x14 Reserved
         LDR     pc, =pjit_irq_entry     @ 0x18 IRQ
         LDR     pc, =FIQ_Handler        @ 0x1C FIQ
+#if BUFFEE_NOSWAP
+        .ascii  "STRT"                  @ 0x20 the kind of board the build is for (buffee.h): straight lanes, no byte swapper
+#else
+        .ascii  "SWAP"                  @ 0x20 the kind of board the build is for (buffee.h): through the byte swapper
+#endif
         .ltorg
 
 Undef_Handler:      MOV     r1, lr
@@ -37,9 +43,9 @@ Undef_Handler:      MOV     r1, lr
 Prefetch_Handler:   MOV     r1, lr
                     MOV     r0, #2
                     B       Fault_Common
-@ Data abort: buffee_unaligned() (buffee.c) emulates the faulting access (on a board without the byte swapper every access to the Amiga's address space; a long at a 2-aligned
-@ address, which a 68000 allows and Device memory does not; a store into translated code) and the handler resumes after the instruction, or the guest gets a bus or address
-@ error; anything else is fatal (Fault_Common). The guest's common accesses to the Amiga's address space on a board without the swapper take the fast path first.
+@ Data abort: buffee_unaligned() (buffee.c) emulates the faulting access (in the build for boards without the byte swapper every access to the Amiga's address space; a
+@ long at a 2-aligned address, which a 68000 allows and Device memory does not; a store into translated code) and the handler resumes after the instruction, or the guest
+@ gets a bus or address error; anything else is fatal (Fault_Common). In that build the guest's common accesses to the Amiga's address space take the fast path first.
 @ pjit_irq_entry (runtime.s) pushed {r0-r3, r12, lr} and calls pjit_platform_irq: the interrupted host PC is the saved lr, 20 bytes up
         .weak   pjit_platform_irq               @ weak: tests/bbb/bbb_irq.c has its own (the performance monitor as the interrupt source)
 pjit_platform_irq:
@@ -50,11 +56,22 @@ pjit_platform_irq:
         STR     r4, [r1]
         B       buffee_irq_c
 
+#if BUFFEE_NOSWAP
 @ ---- the fast path: the guest's common accesses to the Amiga's address space on a board without the byte swapper ----------------------------------------------------
-@ What buffee_bus_emulate() does in C, for a domain fault in domain 1 (the Amiga's address space, buffee.c) by the guest's code (System mode, ARM, big-endian) doing LDR / STR /
-@ LDRB / STRB / LDRH / STRH / LDRSB / LDRSH with an immediate offset and any indexing, or with a register offset and no write-back, under any condition. The address accessed is DFAR (a domain fault comes before the access, an odd
-@ word or long is an alignment fault and goes the general way), so the base register is only written (the write-back), never read. r0-r3 are kept in abt_save while it
+@ What buffee_bus_emulate() does in C, for a domain fault in domain 1 (the Amiga's address space, buffee.c), a permission fault in the host's ROM half (MapROM off) or an
+@ alignment fault at an even address in either (a long at a 2-aligned address), by the guest's code (System mode, ARM, big-endian) doing LDR / STR / LDRB / STRB / LDRH /
+@ STRH / LDRSB / LDRSH with an immediate offset and any indexing, or with a register offset and no write-back, under any condition. A long is one 32-bit access at a
+@ 4-aligned address (the GPMC makes its two bus cycles), two halfwords at a 2-aligned one. The address accessed is DFAR (the fault comes before the access; an odd
+@ address is the 68000's address error and goes the general way), so the base register is only written (the write-back), never read. r0-r3 are kept in abt_save while it
 @ runs: a register operand 0-3 is read and written there, 13 and 14 in the user bank, 4-12 where they are. Anything else leaves with every register as it was.
+        .macro  LONG_LANES r                    @ a long between the 68000's value and one 32-bit access through straight lanes (either way): its two words trade halves,
+        .ifdef  PJIT_BE                         @ each halfword already in the 68000's order for a little-endian access
+        REV16   \r, \r
+        .else
+        ROR     \r, \r, #16
+        .endif
+        .endm
+
         .macro  REG_WRITE done                  @ register r3 (0-14) := r0; sp = abt_save; clobbers r3
         ADD     pc, pc, r3, lsl #3
         NOP
@@ -137,10 +154,42 @@ Abort_Handler:
         MRC     p15, 0, r0, c5, c0, 0           @ DFSR: a domain fault (section 9, page B) in domain 1
         TST     r0, #0x400
         BNE     .Lslow
+        AND     r1, r0, #0x0F
+        CMP     r1, #0x01                       @ an alignment fault: a long at a 2-aligned address (below)
+        BEQ     .Lalign
         AND     r0, r0, #0xFF
         CMP     r0, #0x19
         CMPNE   r0, #0x1B
+        BEQ     2f
+        CMP     r0, #0x0F                       @ or a permission fault (page) in the host's ROM half (.Lromhalf)
+        BEQ     .Lromhalf
+        B       .Lslow
+.Lalign:                                        @ an alignment fault at an even address
+        MRC     p15, 0, r1, c6, c0, 0           @ DFAR (an odd one is the 68000's address error: the general way) in a section of the Amiga's space (domain 1) or in
+                                                @ the host's ROM half: a long the 68000 may make at a 2-aligned address and Device memory may not (.Lword_acc)
+        TST     r1, #1
         BNE     .Lslow
+        MOVW    r2, #:lower16:buffee_l1
+        MOVT    r2, #:upper16:buffee_l1
+        LDR     r2, [r2]
+        LSR     r3, r1, #20
+        LDR     r2, [r2, r3, lsl #2]            @ the section's descriptor
+        MOVW    r3, #0x1E3
+        AND     r2, r2, r3
+        CMP     r2, #0x22                       @ a section in domain 1
+        BEQ     2f
+.Lromhalf:                                      @ $F80000-$FFFFFF and its repeat at $1F80000, while that half is the bus behind no-access pages (buffee_rom_fast:
+        MOVW    r1, #:lower16:buffee_rom_fast   @ MapROM off)
+        MOVT    r1, #:upper16:buffee_rom_fast
+        LDR     r1, [r1]
+        CMP     r1, #0
+        BEQ     .Lslow
+        MRC     p15, 0, r1, c6, c0, 0           @ DFAR
+        LSR     r1, r1, #19
+        BIC     r1, r1, #0x20
+        CMP     r1, #0x1F
+        BNE     .Lslow
+2:
         MRS     r1, spsr                        @ the guest: System mode, ARM, big-endian
         MOVW    r2, #0x23F
         AND     r1, r1, r2
@@ -148,6 +197,7 @@ Abort_Handler:
         CMP     r1, r2
         BNE     .Lslow
         LDR     r2, [lr, #-8]                   @ the faulting instruction
+        REV_BE  r2, r2
         LSR     r1, r2, #28
         CMP     r1, #0xF                        @ any condition (a load or store whose condition fails cannot fault), not the unconditional space
         BEQ     .Lslow
@@ -188,6 +238,7 @@ Abort_Handler:
         CMP     r1, #0x40
         BEQ     .Lld_byte
         LDRH    r0, [r3]                        @ straight lanes, a little-endian load: the 68000's word
+        REV16_BE r0, r0
         CMP     r1, #0x60
         SXTHEQ  r0, r0
         B       .Lld_done
@@ -198,6 +249,7 @@ Abort_Handler:
         LDR     r1, [sp, #20]
         BIC     r1, r1, #0xFF000000
         ORR     r1, r1, #BUFFEE_BUS_ALIAS
+        REV16_BE r0, r0
         STRH    r0, [r1]
         B       .Ldone
 .Lhalf_reg:                                    @ a register offset: only without write-back (the address is DFAR, the offset register is never needed)
@@ -227,13 +279,20 @@ Abort_Handler:
         BEQ     .Lst_word
         TST     r2, #0x00400000                 @ B
         BNE     .Lld_byte
-        LDRH    r0, [r3]                        @ a long: always two 16-bit accesses
+        TST     r3, #2
+        BNE     1f
+        LDR     r0, [r3]                        @ a long at a 4-aligned address: one access (the GPMC makes the two bus cycles), the 68000's words in swapped halves
+        LONG_LANES r0
+        B       .Lld_done
+1:      LDRH    r0, [r3]                        @ at a 2-aligned one: two 16-bit accesses
         LDRH    r1, [r3, #2]
         ORR     r0, r1, r0, lsl #16
+        REV16_BE r0, r0
         B       .Lld_done
 .Lld_byte:                                      @ (LDRB, or LDRSB with SH = 10 in r1)
         BIC     r0, r3, #1
         LDRH    r0, [r0]
+        REV16_BE r0, r0
         TST     r3, #1
         LSREQ   r0, r0, #8                      @ an even address is the word's high byte
         ANDNE   r0, r0, #0xFF
@@ -249,6 +308,12 @@ Abort_Handler:
         ORR     r1, r1, #BUFFEE_BUS_ALIAS
         TST     r2, #0x00400000
         BNE     .Lst_byte
+        TST     r1, #2
+        BNE     1f
+        LONG_LANES r0                           @ 4-aligned: one access
+        STR     r0, [r1]
+        B       .Ldone
+1:      REV16_BE r0, r0
         LSR     r3, r0, #16
         STRH    r3, [r1]
         STRH    r0, [r1, #2]
@@ -270,6 +335,9 @@ Abort_Handler:
         SUBS    pc, lr, #4                      @ on to the next instruction
 .Lslow:
         LDMIA   sp, {r0-r3}
+#else
+Abort_Handler:
+#endif
 
 @ The frame holds the interrupted mode's own sp and lr: the user bank for User and System mode (the guest; its sp is A7), the banked pair otherwise (the platform's C in IRQ or SVC
 @ mode, whose loads from the Amiga window are emulated too and may use either as a base). They are written back to that mode on the way out.
@@ -324,7 +392,7 @@ FIQ_Handler:        MOV     r1, lr
                     B       Fault_Common
 
 Fault_Common:
-        SETEND  LE
+        SETEND_LE
         LDR     sp, =fault_stack_top
         STMDB   sp!, {r0-r12}           @ r0 = fault type, r1 = lr, the rest as the faulting code had them
         MRS     r2, spsr                @ mode/T/E state at the fault
@@ -338,7 +406,11 @@ Fault_Common:
 _start:
         @ ---- save the bootloader's state, at the physical address the bootloader called ------------------------------------------------
         @ The image is linked at BUFFEE_DDR() of where it runs (buffee.h): until the bridge table is on, an address from the literal pool is made physical first
-        @ (r11 = physical - virtual). Only r0-r3 and r12 are touched before the bootloader's registers are saved.
+        @ (r11 = physical - virtual). Only r0-r3 and r12 are touched before the bootloader's registers are saved. A big-endian payload runs E=BE from here on
+        @ (the image's one SETEND) and takes exceptions so (SCTLR.EE, set with the bridge table, which is then walked big-endian too).
+        .ifdef  PJIT_BE
+        SETEND  BE
+        .endif
 0:      ADR     r0, 0b
         LDR     r1, =0b
         SUB     r0, r0, r1                      @ physical - virtual
@@ -347,6 +419,9 @@ _start:
         STMIA   r12!, {r4-r11, sp, lr}          @ 10 words
         MOV     r11, r0
         MRS     r0, cpsr
+        .ifdef  PJIT_BE
+        BIC     r0, r0, #(1 << 9)               @ the caller's E, clear (the SETEND above set it)
+        .endif
         MRC     p15, 0, r1, c1, c0, 0           @ SCTLR
         MRC     p15, 0, r2, c1, c0, 1           @ ACTLR
         MRC     p15, 0, r3, c2, c0, 0           @ TTBR0
@@ -396,6 +471,12 @@ _start:
         CMP     r0, r2
         BLO     6b
         DSB
+        .ifdef  PJIT_BE                         @ the MMU off while the walk's byte order changes (this code runs where it is: the bootloader's table and the bridge map it one to one)
+        MRC     p15, 0, r0, c1, c0, 0
+        BIC     r0, r0, #1
+        MCR     p15, 0, r0, c1, c0, 0
+        ISB
+        .endif
         MRC     p15, 0, r3, c2, c0, 0           @ the bootloader's walk attributes
         AND     r3, r3, #0x7F
         ORR     r3, r3, r10
@@ -414,6 +495,9 @@ _start:
         ISB
         MRC     p15, 0, r0, c1, c0, 0
         ORR     r0, r0, #1                      @ the MMU on (the bootloader leaves it on)
+        .ifdef  PJIT_BE
+        ORR     r0, r0, #(1 << 25)              @ EE: table walks and exceptions big-endian
+        .endif
         MCR     p15, 0, r0, c1, c0, 0
         ISB
         LDR     pc, =7f                         @ on at the linked address
@@ -468,7 +552,7 @@ _start:
         @ Called last, with the data cache already cleaned (bbb_exit does that). Any mode, any endianness.
 bbb_return:
         MSR     cpsr_c, #MODE_SVC | I_F_BIT
-        SETEND  LE
+        SETEND_LE
         @ back onto the bridge table, then to the physical address: the bootloader's own table does not map the linked one
         LDR     r12, =uboot_ctx
         LDR     r1, [r12, #52]                  @ the bootloader's TTBR0 (for its walk attributes)
@@ -525,11 +609,12 @@ bbb_return:
         LDR     sp, [r3, #12]
         MSR     cpsr_c, #MODE_SYS | I_F_BIT
         LDR     sp, [r3, #16]
-        MSR     cpsr_c, #MODE_SVC | I_F_BIT
-        MSR     cpsr_fsxc, r1                   @ U-Boot's mode, flags, interrupt masks, E = 0
+        ORR     r2, r1, #I_F_BIT
+        MSR     cpsr_c, r2                      @ the bootloader's mode (it calls in System mode), interrupts still masked, E as it is
         LDR     r12, =uboot_ctx
         ADD     r12, r12, #BUFFEE_DDR_SHIFT
-        LDMIA   r12, {r4-r11, sp, lr}
+        LDMIA   r12, {r4-r11, sp, lr}           @ (that mode's sp and lr)
+        MSR     cpsr_fsxc, r1                   @ its flags, interrupt masks and E = 0: the last thing, as a big-endian payload reads everything it saved E=BE
         BX      lr                              @ r0 = the exit code: `go` returns
 
         .ltorg

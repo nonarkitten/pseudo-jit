@@ -665,6 +665,7 @@ BUILD_OPTS = {
 }
 
 
+
 def main():
     nprog = int(sys.argv[1]) if len(sys.argv) > 1 else 300
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1991
@@ -833,10 +834,10 @@ def main():
                     "\n    ccr got %x want %x, area %s"
                     % (cc & 0x1F, wc, "same" if garea == warea else "DIFFERS"),
                 )
-    import sched_asm
+    import sched_arm
 
-    if sched_asm._inst:
-        print("  asm scheduler: %d regions, %d rescheduled" % (sched_asm._inst.calls, sched_asm._inst.done))
+    if sched_arm._inst:
+        print("  scheduler: %d regions, %d rescheduled" % (sched_arm._inst.calls, sched_arm._inst.done))
     for k in sorted(stats):
         print("  %-22s %d" % (k, stats[k]))
     n = stats["instructions"] // 5 or 1

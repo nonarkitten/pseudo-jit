@@ -13,6 +13,7 @@ build_one() {
   n=$1; mkdir -p "build/$V/p$n"; rm -f "build/$V/p$n/fail"
   make ${=MAKEX} VARIANT="$V/p$n" BBB_ASEXTRA="-Wa,--defsym,PJIT_PAD=$n" bbb-bbb_corpus >/dev/null 2>&1 || touch "build/$V/p$n/fail"
 }
+
 printf '%s\n' "$@" | xargs -P "$J" -L1 zsh -c "$(functions build_one); build_one \$0"
 for n in "$@"; do
   B2="build/$V/p$n"

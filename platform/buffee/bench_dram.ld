@@ -8,6 +8,7 @@ MEMORY {
     BSS  (rw)  : ORIGIN = 0x1D700000, LENGTH = 0x01800000       /* virtual 0x1D700000 - 0x1EEFFFFF (physical 0x9D700000 -): within 32 MB of the code, which the translated blocks' bl needs */
 }
 
+
 SECTIONS {
     .text : AT(ADDR(.text) + 0x80000000) {
         *(.text.boot)
@@ -28,3 +29,4 @@ SECTIONS {
     ASSERT(ADDR(.text) + SIZEOF(.text) - __bss_start <= 0x02000000, "the bss starts more than 32 MB before the end of the code: a block's bl to the runtime would wrap")
     ASSERT(__bss_start >= 0x1D000000, "the bss is below the bridge table's mapping of the DDR (BUFFEE_BRIDGE_DDR)")
 }
+

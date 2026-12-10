@@ -88,7 +88,7 @@ for name, (n, mx, nb) in sorted(by.items(), key=lambda kv: -kv[1][2]):
     if nb:
         print(f"{name:22} {n:6} {mx:8} {nb:8}")
 
-# ---- does the split form fit the span? worst-case prefix words (fill_emit_ea) + unique words + the `bl` against 4 words per guest halfword ----
+# ---- does the split form fit the span? worst-case prefix words (emit_ea in pjit/slotfill.c) + unique words + the `bl` against 4 words per guest halfword ----
 import maketables as mt
 
 # i16 movw+sxth, i32 movw+movt, d8,An,Xn mov + index (max 3), d16(PC) movw+movt, d8(PC,Xn) movw+movt + index,
@@ -102,6 +102,7 @@ PFX = {
     5: 5,
     6: 2,
 }
+
 bad = collections.Counter()
 badops = collections.defaultdict(list)
 for name, op, L, u, _ in rows:

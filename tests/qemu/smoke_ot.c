@@ -2,26 +2,30 @@
 /// @brief Checks the offset table (OT), the DRSR it points into, and the
 ///        DT's entries against each other for every opcode; also reports
 ///        which DT leaders read r1/r2 (extension-word data).
-#include <stdint.h>
 #include "pjit.h"
+#include <stdint.h>
 
 extern void emit_opcode_table(void);
 extern void qemu_exit(void);
 
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 
-static int is_b(uint32_t w) { return (w & 0x0F000000u) == 0x0A000000u && (w >> 28) != 0xF; }
+#define BX_LR INSN(0xE12FFF1Eu)
+// (w: a code word as loaded; INSN(w) is the instruction)
+static int is_b(uint32_t w) {
+    w = INSN(w);
+    return (w & 0x0F000000u) == 0x0A000000u && (w >> 28) != 0xF;
+}
 static uint32_t b_target(uint32_t w, uint32_t addr) {
-    int32_t imm24 = (int32_t)(w << 8) >> 8;
+    int32_t imm24 = (int32_t)(INSN(w) << 8) >> 8;
     return addr + 8 + ((uint32_t)imm24 << 2);
 }
 
 // Mirrors ext_t in pjit.c; the arena's ext table packs (src << 4) | dst.
 enum { X_NONE, X_I16, X_I32, X_D8_AREG, X_D16_PC, X_D8_XPC, X_BDISP, X_COUNT };
-static const char *x_name[X_COUNT] = { "-", "I16", "I32", "d8,An,Xn", "d16,PC", "d8,PC,Xn", "bdisp" };
+static const char *x_name[X_COUNT] = {"-", "I16", "I32", "d8,An,Xn", "d16,PC", "d8,PC,Xn", "bdisp"};
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: offset table / DRSR consistency ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
     emit_opcode_table();
@@ -49,25 +53,25 @@ int main(void)
         // opcodes whose guest-PC handling differs between the worlds the body is one of their own: a branch into the DRSR, or a lone `bx lr`.
         uint32_t *dte = &cpu->opcode_table[op * (DR_DT_BYTES / 4)];
         unsigned own = pjit_arena.form[op] & 0x1F, n = own ? own : 1, k = 0;
-        while (n + k < DR_DT_BYTES / 4 - 1 && !is_b(dte[n + k]) && dte[n + k] != 0xE12FFF1Eu && dte[n + k] == e[k]) k++;
+        while (n + k < DR_DT_BYTES / 4 - 1 && !is_b(dte[n + k]) && dte[n + k] != BX_LR && dte[n + k] == e[k]) k++;
         uint32_t *w1 = &dte[n + k];
         int ok, separate = 0;
-        if (own)
-            ok = own <= DR_DT_BYTES / 4 - 1 && ((*w1 == 0xE12FFF1Eu && e[k] == 0xE12FFF1Eu) || (is_b(*w1) && b_target(*w1, (uint32_t)w1) == (uint32_t)&e[k]));
-        else if (!k && e[1] == DRSR_PAD)
+        if (own) ok = own <= DR_DT_BYTES / 4 - 1 && ((*w1 == BX_LR && e[k] == BX_LR) || (is_b(*w1) && b_target(*w1, (uint32_t)w1) == (uint32_t)&e[k]));
+        else if (!k && e[1] == INSN(DRSR_PAD))
             ok = (is_b(*w1) && is_b(e[0])) ? (b_target(*w1, (uint32_t)w1) == b_target(e[0], (uint32_t)e)) : (*w1 == e[0]);
         else
-            ok = (*w1 == 0xE12FFF1Eu && e[k] == 0xE12FFF1Eu && (k || e[1] == DRSR_PAD)) || (is_b(*w1) && b_target(*w1, (uint32_t)w1) == (uint32_t)&e[k]);
-        if (!ok) {                                         // a body of its own: skip what was copied of it, then a branch into the DRSR or `bx lr`
-            for (w1 = &dte[n]; w1 < &dte[DR_DT_BYTES / 4 - 1] && !is_b(*w1) && *w1 != 0xE12FFF1Eu; w1++) {}
+            ok = (*w1 == BX_LR && e[k] == BX_LR && (k || e[1] == INSN(DRSR_PAD))) || (is_b(*w1) && b_target(*w1, (uint32_t)w1) == (uint32_t)&e[k]);
+        if (!ok) { // a body of its own: skip what was copied of it, then a branch into the DRSR or `bx lr`
+            for (w1 = &dte[n]; w1 < &dte[DR_DT_BYTES / 4 - 1] && !is_b(*w1) && *w1 != BX_LR; w1++) {}
             if (is_b(*w1)) {
                 uint32_t t = b_target(*w1, (uint32_t)w1);
                 if (t >= drsr_lo && t < drsr_hi && !(t & 3)) ok = separate = 1;
             }
-            if ((*w1 >> 28) == 0xE && (*w1 & 0x0FFFFFF0u) == 0x012FFF10u) ok = separate = 1;
+            if ((INSN(*w1) >> 28) == 0xE && (INSN(*w1) & 0x0FFFFFF0u) == 0x012FFF10u) ok = separate = 1;
         }
         n_separate += separate;
-        if (!ok && bad_dt++ < 5) printf("[FAIL] %04X: DT word %u 0x%08X is neither the OT's body nor a branch into the DRSR (%p)\n", op, (unsigned)(w1 - dte), *w1, e);
+        if (!ok && bad_dt++ < 5)
+            printf("[FAIL] %04X: DT word %u 0x%08X is neither the OT's body nor a branch into the DRSR (%p)\n", op, (unsigned)(w1 - dte), INSN(*w1), e);
 
         // Length class.
         uint32_t words = pjit_ext_word_count((uint16_t)op);
@@ -77,8 +81,8 @@ int main(void)
         }
 
         // Which leaders read r1/r2 (informational).
-        if (words > 1 && (cpu->opcode_table[op * (DR_DT_BYTES / 4)] != (0xEF000000u | ILLINSTR))) {     // SVC #ILLINSTR (cond AL, 1111, imm24)
-            uint32_t l = cpu->opcode_table[op * (DR_DT_BYTES / 4)];
+        if (words > 1 && (cpu->opcode_table[op * (DR_DT_BYTES / 4)] != INSN(0xEF000000u | ILLINSTR))) { // SVC #ILLINSTR (cond AL, 1111, imm24)
+            uint32_t l = INSN(cpu->opcode_table[op * (DR_DT_BYTES / 4)]);
             unsigned sm = (pjit_arena.ext[op] >> 4) & 15, dm = pjit_arena.ext[op] & 15;
             int r1 = pjit_arm_reads_reg(l, 1), r2 = pjit_arm_reads_reg(l, 2);
             with_ext++;
@@ -96,9 +100,10 @@ int main(void)
     printf("[MATRIX] opcodes with extension words, by (src ext, dst ext): total / leader reads r1 / reads r2\n");
     for (unsigned a = 0; a < X_COUNT; a++)
         for (unsigned b = 0; b < X_COUNT; b++)
-            if (m_all[a][b])
-                printf("[MATRIX]   src %-8s dst %-8s : %5d / %5d / %5d\n", x_name[a], x_name[b], m_all[a][b], m_r1[a][b], m_r2[a][b]);
-    printf("[AUDIT] %d opcodes have extension words: %d have an ext-independent leader, %d read r1/r2 (fine: interpretive mode runs the extension handler before the DT)\n", with_ext, indep, dep_leaders);
+            if (m_all[a][b]) printf("[MATRIX]   src %-8s dst %-8s : %5d / %5d / %5d\n", x_name[a], x_name[b], m_all[a][b], m_r1[a][b], m_r2[a][b]);
+    printf("[AUDIT] %d opcodes have extension words: %d have an ext-independent leader, %d read r1/r2 (fine: interpretive mode runs the extension handler "
+           "before the DT)\n",
+        with_ext, indep, dep_leaders);
     printf("[TEST] %d opcodes have an interpretive body of their own (guest-PC handling)\n", n_separate);
     printf("[TEST] classes: len2=%d special=%d len4=%d len6=%d\n", n_class[0], n_class[1], n_class[2], n_class[3]);
     printf("[TEST] %d out-of-range, %d DT mismatches, %d class mismatches, %d bad leaders\n", bad_range, bad_dt, bad_class, bad_leader);

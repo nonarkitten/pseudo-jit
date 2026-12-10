@@ -5,6 +5,7 @@ MEMORY {
     RAM (rwx) : ORIGIN = 0x82000000, LENGTH = 0x05F00000      /* up to the RAM log at 0x87F00000 */
 }
 
+
 SECTIONS {
     . = 0x82000000;
     .text : {
@@ -26,3 +27,4 @@ SECTIONS {
     . = . + 0x10000; /* 64KB stack */
     _stack_top = .;
 }
+

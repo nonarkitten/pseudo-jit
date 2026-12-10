@@ -29,18 +29,18 @@ static inline uint32_t golden_rand(uint32_t *state) {
 #define GOLDEN_FAMILY_COUNT 5
 #define GOLDEN_SIZE_COUNT   3
 
-static const char *const golden_family_names[GOLDEN_FAMILY_COUNT] = { "ADD", "SUB", "AND", "OR", "CMP" };
+static const char *const golden_family_names[GOLDEN_FAMILY_COUNT] = {"ADD", "SUB", "AND", "OR", "CMP"};
 // <ea>,Dn opcode base for each family (Dn-direct source, mode=000, in the
 // low 3 bits; size goes in bits7-6). All five share this exact field
-// layout (the ADD/SUB/AND/OR/CMP rows of tools/gen/optab_rows.py).
-static const uint16_t golden_family_base[GOLDEN_FAMILY_COUNT] = { 0xD000, 0x9000, 0xC000, 0x8000, 0xB000 };
-static const int golden_sizes[GOLDEN_SIZE_COUNT] = { 8, 16, 32 };
+// layout (the ADD/SUB/AND/OR/CMP rows of tools/gen/isa.py).
+static const uint16_t golden_family_base[GOLDEN_FAMILY_COUNT] = {0xD000, 0x9000, 0xC000, 0x8000, 0xB000};
+static const int golden_sizes[GOLDEN_SIZE_COUNT] = {8, 16, 32};
 
 typedef struct {
     uint32_t idx;
-    int      fam;   // index into golden_family_names/golden_family_base
-    int      size;  // 8, 16, or 32
-    uint32_t a, b;  // initial D0, D1
+    int fam;       // index into golden_family_names/golden_family_base
+    int size;      // 8, 16, or 32
+    uint32_t a, b; // initial D0, D1
 } golden_case_t;
 
 /// @brief Fills `c` for test #idx, deterministically from `seed`. Called
@@ -51,11 +51,11 @@ static inline void golden_make_case(uint32_t seed, uint32_t idx, golden_case_t *
     golden_rand(&s);
     golden_rand(&s);
 
-    c->idx  = idx;
-    c->fam  = (int)(golden_rand(&s) % GOLDEN_FAMILY_COUNT);
+    c->idx = idx;
+    c->fam = (int)(golden_rand(&s) % GOLDEN_FAMILY_COUNT);
     c->size = golden_sizes[golden_rand(&s) % GOLDEN_SIZE_COUNT];
-    c->a    = golden_rand(&s);
-    c->b    = golden_rand(&s);
+    c->a = golden_rand(&s);
+    c->b = golden_rand(&s);
 
     // Bias toward edge values sometimes -- all-zero and all-one operands
     // exercise carry/overflow boundaries random 32-bit values rarely hit
@@ -84,14 +84,14 @@ static inline void golden_make_case(uint32_t seed, uint32_t idx, golden_case_t *
 /// instruction there.
 static inline int golden_build_program(const golden_case_t *c, uint16_t out[8]) {
     uint16_t sizefield = (c->size == 8) ? 0 : (c->size == 16) ? 1 : 2;
-    out[0] = 0x203C;                          // MOVE.L #a,D0
+    out[0] = 0x203C; // MOVE.L #a,D0
     out[1] = (uint16_t)(c->a >> 16);
     out[2] = (uint16_t)(c->a);
-    out[3] = 0x223C;                          // MOVE.L #b,D1
+    out[3] = 0x223C; // MOVE.L #b,D1
     out[4] = (uint16_t)(c->b >> 16);
     out[5] = (uint16_t)(c->b);
     out[6] = golden_family_base[c->fam] | (sizefield << 6) | 1; // <OP>.sz D1,D0
-    out[7] = 0x40C2;                          // MOVE SR,D2
+    out[7] = 0x40C2;                                            // MOVE SR,D2
     return 8;
 }
 

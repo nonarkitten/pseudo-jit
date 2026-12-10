@@ -70,6 +70,7 @@ VISIBLE = {
 }
 
 
+
 class Trace:
     def __init__(self, entries):
         n = len(entries)

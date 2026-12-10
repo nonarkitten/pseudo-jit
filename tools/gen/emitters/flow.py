@@ -144,7 +144,6 @@ class FlowMixin:
             bx("lr"),
         ]
 
-    emit_DBRA = emit_DBcc
 
     def emit_JMP(self, op):
         mode = (op >> 3) & 7
@@ -206,6 +205,10 @@ class FlowMixin:
 
     def emit_ALINE(self, op):
         return [svc(10), bx("lr")]
+
+    def emit_NATFEAT(self, op):
+        # NF_ID ($7300) / NF_CALL ($7301): served by the runtime (pjit_i_natfeat, pjit/natfeat.c), which writes D0 and goes on
+        return [svc(0x130 + (op & 1)), bx("lr")]
 
     def emit_FLINE(self, op):
         return [svc(11), bx("lr")]

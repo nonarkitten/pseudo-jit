@@ -20,9 +20,12 @@
 
 # ---- configuration ---------------------------------------------------------------------------------------------------------------
 # Goals that build for the Buffee board use the function-code GPIO tables (FC=1), which differ from the QEMU ones: their own variant.
+# NOSWAP=1 builds them, the bootloader and `make firmware` for the v0.6 boards without the byte swapper (docs/buffee/BUS_INTERFACE.md).
+NOSWAP ?= 0
+NOSWAP_SUFFIX := $(if $(filter 1,$(NOSWAP)),-noswap)
 BOARD_GOALS := $(filter buffee-% bundle-%,$(MAKECMDGOALS))
 ifneq ($(BOARD_GOALS),)
-VARIANT ?= buffee
+VARIANT ?= buffee$(NOSWAP_SUFFIX)
 endif
 
 VARIANT ?= default
@@ -36,6 +39,9 @@ BLK_SCHED_MAX ?= 1000000
 BLK_SCHED_MIN ?= 0
 BLK_SCHED_LOG ?= 0
 BLK_PROF ?= 0
+BE ?= 0
+#   BE        1: the QEMU build big-endian: C and data big-endian, code little-endian in memory (-mbig-endian, linked BE8)
+#   NOSWAP    1: the board builds for a v0.6 without the byte swapper (straight data lines); 0, the default, for the boards with it
 #   FC        1: every SR write updates the FC2 (supervisor) GPIO -- Buffee.  Set by the Buffee goals; FC_KNOB is the value in use
 #   TIER_T    taken-transfer events at one target before it is promoted to a block (1..64)
 #   BLK_*     the block translator's debugging aids and the ring's alignment (pjit/blk.s)
@@ -123,5 +129,5 @@ help:
 	@echo "  Amiga programs     amiga (build/amiga/buffee)   amiga-test (on the golden core, a simulated board)   adf (a bootable floppy with the command and PJIT)"
 	@echo "  housekeeping       venv   toolchain-check   clean   distclean"
 	@echo
-	@echo "  Knobs: VARIANT FC TIER_T BLK_* EXTRA_CFLAGS BLK_CEXTRA BBB_ASEXTRA      (documented at the top of this file)"
+	@echo "  Knobs: VARIANT BE FC TIER_T BLK_* EXTRA_CFLAGS BLK_CEXTRA BBB_ASEXTRA      (documented at the top of this file)"
 	@echo "  Docs:  docs/README.md    docs/building.md    docs/getting-started.md"

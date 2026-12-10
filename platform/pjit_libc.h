@@ -11,8 +11,9 @@
  *
  * These implementations are deliberately small and self-contained: no heap,
  * no locale, no wide chars. printf()/sprintf() support the conversions PJIT
- * actually uses: %d %i %u %x %X %p %s %c %f %% with zero-padded width
- * (e.g. %04X, %08X) and one case of a precision on %f (e.g. %0.1f).
+ * actually uses: %d %i %u %x %X %p %s %c %% with a width, zero-padded or
+ * left-justified (e.g. %04X, %08X, %-8s). No floating point: no image links
+ * libgcc, and its soft-float routines are where floating point would come from.
  *
  * Output routing: printf() calls pjit_console_putc() once per character.
  * That hook has a weak no-op default here so the core links standalone;
@@ -22,16 +23,16 @@
 #ifndef PJIT_LIBC_H
 #define PJIT_LIBC_H
 
-#include <stddef.h>
 #include <stdarg.h>
+#include <stddef.h>
 
-void   *memcpy(void *dst, const void *src, size_t n);
-void   *memset(void *dst, int c, size_t n);
-int     memcmp(const void *a, const void *b, size_t n);
-void    bzero(void *dst, size_t n);
-size_t  strlen(const char *s);
-char   *strstr(const char *haystack, const char *needle);
-char   *strcpy(char *dst, const char *src);
+void *memcpy(void *dst, const void *src, size_t n);
+void *memset(void *dst, int c, size_t n);
+int memcmp(const void *a, const void *b, size_t n);
+void bzero(void *dst, size_t n);
+size_t strlen(const char *s);
+char *strstr(const char *haystack, const char *needle);
+char *strcpy(char *dst, const char *src);
 
 /* Weak hook implemented by the platform (UART/semihosting/stdio). */
 void pjit_console_putc(char c);

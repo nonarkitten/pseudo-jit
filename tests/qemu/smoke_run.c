@@ -2,43 +2,48 @@
 /// @brief Guest code run entirely through the C-free interpretive
 ///        runtime (pjit/runtime.s): pjit_run() -> prefetch -> dispatch table ->
 ///        semantic body -> `bx lr` -> prefetch ... -> TRAP #15 -> back to C.
-#include <stdint.h>
 #include "pjit.h"
+#include <stdint.h>
 
 extern void qemu_exit(void);
 extern void emit_opcode_table(void);
 
 static uint8_t ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 static uint16_t program[16] __attribute__((aligned(4)));
-static uint8_t  guest_stack[1024] __attribute__((aligned(8)));
+static uint8_t guest_stack[1024] __attribute__((aligned(8)));
 
-static void put(int i, uint16_t w) { uint8_t *b = (uint8_t *)&program[i]; b[0] = w >> 8; b[1] = (uint8_t)w; }
+static void put(int i, uint16_t w) {
+    uint8_t *b = (uint8_t *)&program[i];
+    b[0] = w >> 8;
+    b[1] = (uint8_t)w;
+}
 
 static int failures;
-static void check(const char *what, uint32_t got, uint32_t want)
-{
+static void check(const char *what, uint32_t got, uint32_t want) {
     int ok = (got == want);
     printf("[TEST] %-34s got 0x%08X want 0x%08X %s\n", what, got, want, ok ? "ok" : "FAIL");
     if (!ok) failures++;
 }
 
-int main(void)
-{
+int main(void) {
     printf("=== PJIT smoke test: interpretive runtime (pjit_run) ===\n");
     pjit_cache_init((uint32_t)(ram_pool + sizeof(ram_pool)));
 #ifndef PJIT_TEST_DR
-    pjit_translate_from(0xFFFFFFFFu);            // interpretive only
+    pjit_translate_from(0xFFFFFFFFu); // interpretive only
 #endif
     emit_opcode_table();
 
     int n = 0;
-    put(n++, 0x7005);   // MOVEQ #5,D0
-    put(n++, 0x72FF);   // MOVEQ #-1,D1
-    put(n++, 0x5280);   // ADDQ.L #1,D0
-    put(n++, 0xD081);   // ADD.L D1,D0     (D0 = 6 + 0xFFFFFFFF = 5, carry out)
-    put(n++, 0x4E4F);   // TRAP #15        (the test exit)
+    put(n++, 0x7005); // MOVEQ #5,D0
+    put(n++, 0x72FF); // MOVEQ #-1,D1
+    put(n++, 0x5280); // ADDQ.L #1,D0
+    put(n++, 0xD081); // ADD.L D1,D0     (D0 = 6 + 0xFFFFFFFF = 5, carry out)
+    put(n++, 0x4E4F); // TRAP #15        (the test exit)
 
-    for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0xDEAD0000u + i); pjit_set_an(i, 0xA0000000u + i); }
+    for (int i = 0; i < 8; i++) {
+        pjit_set_dn(i, 0xDEAD0000u + i);
+        pjit_set_an(i, 0xA0000000u + i);
+    }
     pjit_set_an(7, (uint32_t)(guest_stack + sizeof(guest_stack)));
     pjit_set_sr(0x2700);
 

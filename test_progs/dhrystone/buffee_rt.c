@@ -13,31 +13,27 @@
  */
 #include <stdarg.h>
 
-#define BIOS_PUTC 0x100                                     /* D0.B = character to print      (TRAP #1 ; RTS in the harness) */
-#define BIOS_EXIT 0x110                                     /* does not return                (TRAP #15 ; RTS)               */
-#define QUIET (*(volatile unsigned char *)0x118)            /* nonzero: printf prints nothing (the timed runs)               */
-#define RUNS (*(volatile long *)0x11C)                      /* the number of runs scanf hands to main()                      */
+#define BIOS_PUTC 0x100                              /* D0.B = character to print      (TRAP #1 ; RTS in the harness) */
+#define BIOS_EXIT 0x110                              /* does not return                (TRAP #15 ; RTS)               */
+#define QUIET     (*(volatile unsigned char *)0x118) /* nonzero: printf prints nothing (the timed runs)               */
+#define RUNS      (*(volatile long *)0x11C)          /* the number of runs scanf hands to main()                      */
 
 __asm__(".pushsection .text.start,\"ax\"\n.globl _start\n_start:\n\tlea 0xF0000,%sp\n\tjsr main\n\tjsr 0x110\n1:\tbra.s 1b\n.popsection\n");
 
-static void put(int c)
-{
+static void put(int c) {
     register int d0 __asm__("d0") = c;
     __asm__ volatile("jsr 0x100" : "+d"(d0) : : "cc", "memory");
 }
 
 /* ---- the C library calls of dhry_1.c and dhry_2.c ---- */
 
-char *strcpy(char *to, const char *from)
-{
+char *strcpy(char *to, const char *from) {
     char *start = to;
-    while ((*to++ = *from++) != 0)
-        ;
+    while ((*to++ = *from++) != 0);
     return start;
 }
 
-int strcmp(const char *a, const char *b)
-{
+int strcmp(const char *a, const char *b) {
     while (*a != 0 && *a == *b) {
         a++;
         b++;
@@ -45,26 +41,25 @@ int strcmp(const char *a, const char *b)
     return (unsigned char)*a - (unsigned char)*b;
 }
 
-static char heap[512];                                      /* two records of Rec_Type are all Dhrystone asks for */
+static char heap[512]; /* two records of Rec_Type are all Dhrystone asks for */
 static unsigned heap_used;
 
-char *malloc(unsigned n)
-{
+char *malloc(unsigned n) {
     char *p = heap + heap_used;
     heap_used += (n + 3) & ~3u;
     return p;
 }
 
-struct tms { long tms_utime, tms_stime, tms_cutime, tms_cstime; };
+struct tms {
+    long tms_utime, tms_stime, tms_cutime, tms_cstime;
+};
 
-int times(struct tms *t)
-{
+int times(struct tms *t) {
     t->tms_utime = t->tms_stime = t->tms_cutime = t->tms_cstime = 0;
     return 0;
 }
 
-int scanf(const char *fmt, int *n)
-{
+int scanf(const char *fmt, int *n) {
     (void)fmt;
     *n = (int)RUNS;
     return 1;
@@ -72,15 +67,14 @@ int scanf(const char *fmt, int *n)
 
 /* ---- printf: %d %u %x %c %s and a width; precision is skipped; a double (%f) is read and printed as "?" ---- */
 
-static int emit_number(unsigned long v, int negative, int width, int zero, int base)
-{
-    static const unsigned long dec[] = { 1000000000UL, 100000000UL, 10000000UL, 1000000UL, 100000UL, 10000UL, 1000UL, 100UL, 10UL, 1UL };
+static int emit_number(unsigned long v, int negative, int width, int zero, int base) {
+    static const unsigned long dec[] = {1000000000UL, 100000000UL, 10000000UL, 1000000UL, 100000UL, 10000UL, 1000UL, 100UL, 10UL, 1UL};
     char text[12];
     int n = 0, i, count = 0;
 
     if (base == 10) {
         int started = 0;
-        for (i = 0; i < 10; i++) {                           /* subtract the powers of ten: no division needed */
+        for (i = 0; i < 10; i++) { /* subtract the powers of ten: no division needed */
             int digit = 0;
             while (v >= dec[i]) {
                 v -= dec[i];
@@ -94,13 +88,11 @@ static int emit_number(unsigned long v, int negative, int width, int zero, int b
     } else {
         for (i = 28; i >= 0; i -= 4) {
             int digit = (int)((v >> i) & 15);
-            if (digit || n || i == 0)
-                text[n++] = "0123456789abcdef"[digit];
+            if (digit || n || i == 0) text[n++] = "0123456789abcdef"[digit];
         }
     }
-    if (negative)
-        width--;
-    if (negative && zero) {                                  /* -0005 */
+    if (negative) width--;
+    if (negative && zero) { /* -0005 */
         put('-');
         count++;
     }
@@ -108,7 +100,7 @@ static int emit_number(unsigned long v, int negative, int width, int zero, int b
         put(zero ? '0' : ' ');
         count++;
     }
-    if (negative && !zero) {                                 /*    -5 */
+    if (negative && !zero) { /*    -5 */
         put('-');
         count++;
     }
@@ -119,13 +111,11 @@ static int emit_number(unsigned long v, int negative, int width, int zero, int b
     return count;
 }
 
-int printf(const char *f, ...)
-{
+int printf(const char *f, ...) {
     va_list ap;
     int count = 0;
 
-    if (QUIET)
-        return 0;
+    if (QUIET) return 0;
     va_start(ap, f);
     for (; *f; f++) {
         int width = 0, zero = 0;
@@ -139,11 +129,9 @@ int printf(const char *f, ...)
             zero = 1;
             f++;
         }
-        while (*f >= '0' && *f <= '9')
-            width = (width << 3) + (width << 1) + (*f++ - '0');
+        while (*f >= '0' && *f <= '9') width = (width << 3) + (width << 1) + (*f++ - '0');
         if (*f == '.')
-            for (f++; *f >= '0' && *f <= '9'; f++)
-                ;
+            for (f++; *f >= '0' && *f <= '9'; f++);
         switch (*f) {
         case 'd': {
             long v = va_arg(ap, int);
@@ -187,19 +175,17 @@ int printf(const char *f, ...)
 
 /* ---- the 32-bit divide of the timed loop (Int_1_Loc = Int_2_Loc / Int_3_Loc): DIVU.W when the divisor fits in 16 bits, else shift and subtract ---- */
 
-static inline unsigned divu16(unsigned n, unsigned d, unsigned *rem)   /* n / d for d < 65536 when the quotient fits in 16 bits */
+static inline unsigned divu16(unsigned n, unsigned d, unsigned *rem) /* n / d for d < 65536 when the quotient fits in 16 bits */
 {
     __asm__("divu.w %1,%0" : "+d"(n) : "d"(d) : "cc");
     *rem = n >> 16;
     return n & 0xFFFF;
 }
 
-int __divsi3(int a, int b)
-{
+int __divsi3(int a, int b) {
     unsigned ua = a < 0 ? -(unsigned)a : (unsigned)a, ub = b < 0 ? -(unsigned)b : (unsigned)b, q = 0, r;
 
-    if (ub == 0)
-        return 0;
+    if (ub == 0) return 0;
     if (ub < 0x10000) {
         q = divu16(ua >> 16, ub, &r) << 16;
         q |= divu16((r << 16) | (ua & 0xFFFF), ub, &r);
@@ -217,7 +203,10 @@ int __divsi3(int a, int b)
 
 /* ---- never executed (see the top): they satisfy the linker for the float reporting code at the end of main() ---- */
 
-#define NEVER(name) void name(void) { for (;;) ; }
+#define NEVER(name)                                                                                                                                            \
+    void name(void) {                                                                                                                                          \
+        for (;;);                                                                                                                                              \
+    }
 NEVER(__divsf3)
 NEVER(__divdf3)
 NEVER(__mulsf3)
