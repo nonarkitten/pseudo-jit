@@ -1,7 +1,8 @@
 /// @file smoke_irq_interp.c
 /// @brief A level-6 interrupt (the generic timer through the GIC, see platform/qemu_virt/irq.S)
 ///        lands on guest code that never returns to anything else: BRA to itself, a two-
-///        instruction loop, a JSR/RTS loop through the router. Each must be interrupted
+///        instruction loop, a JSR/RTS loop through the router, a loop whose backward branch
+///        reaches into the 512-byte line before its own. Each must be interrupted
 ///        between instructions with the right stacked PC and SR, run the autovector's handler
 ///        with S set and the mask at 6, and a level the SR masks must stay posted instead.
 #include <stdint.h>
@@ -14,6 +15,7 @@ extern void qemu_virt_timer_arm(uint32_t ticks);
 static uint8_t  ram_pool[12 * 1024 * 1024] __attribute__((aligned(4096)));
 static uint16_t prog[64]    __attribute__((aligned(256)));
 static uint16_t sub[64]     __attribute__((aligned(256)));
+static uint16_t far2[512]   __attribute__((aligned(512))); /* two 512-byte lines */
 static uint16_t hand[32]    __attribute__((aligned(8)));
 static uint32_t vectors[64] __attribute__((aligned(4)));
 static uint8_t  stack[1024] __attribute__((aligned(8)));
@@ -42,7 +44,7 @@ static void install_handler(void)
     write_BE_long((uint32_t)&vectors[30], (uint32_t)hand);
 }
 
-static void run(const char *name, uint16_t sr, uint32_t ticks, uint32_t *pc_out)
+static void run_at(const char *name, uint16_t *start, uint16_t sr, uint32_t ticks, uint32_t *pc_out)
 {
     printf("[RUN] %s\n", name);
     for (int i = 0; i < 8; i++) { pjit_set_dn(i, 0); pjit_set_an(i, 0); }
@@ -52,9 +54,11 @@ static void run(const char *name, uint16_t sr, uint32_t ticks, uint32_t *pc_out)
     cpu->irq_level = 0;
     pjit_cache_flush();
     qemu_virt_timer_arm(ticks);
-    pjit_run(prog);
+    pjit_run(start);
     *pc_out = pjit_get_dn(4);
 }
+
+static void run(const char *name, uint16_t sr, uint32_t ticks, uint32_t *pc_out) { run_at(name, prog, sr, ticks, pc_out); }
 
 int main(void)
 {
@@ -93,6 +97,22 @@ int main(void)
     check("  handler ran", pjit_get_dn(0), 0x66);
     check("  the loop made progress", pjit_get_dn(6) > 100, 1);
     check("  stacked PC is a boundary", (pc == base || pc == base + 6 || pc == (uint32_t)sub || pc == (uint32_t)sub + 2), 1);
+
+    // ---- a loop across a line boundary, linked both ways: it starts in the second line, so both lines are claimed when the branches are filled ----
+    {
+        uint16_t *f = far2 + 250;                                       // byte 500 of the first line
+        wbe(&f[0], 0x5286);                                             // 500 ADDQ.L #1,D6
+        wbe(&f[1], 0x0C86); wbe(&f[2], 2000000 >> 16); wbe(&f[3], 2000000 & 0xFFFF); // 502 CMPI.L #2000000,D6
+        wbe(&f[4], 0x6604);                                             // 508 BNE.S 514 (the next line)
+        wbe(&f[5], 0x4E4F);                                             // 510 TRAP #15 (the loop ran out: no interrupt)
+        wbe(&f[6], 0x4E71);                                             // 512 NOP
+        wbe(&f[7], 0x60F0);                                             // 514 BRA.S 500 (the line before)
+        wbe(&f[8], 0x7C00);                                             // 516 MOVEQ #0,D6 (the start)
+        wbe(&f[9], 0x60EC);                                             // 518 BRA.S 500
+        run_at("a loop linked across a line boundary", f + 8, 0x2000, 125000, &pc);
+        check("  handler ran", pjit_get_dn(0), 0x66);
+        check("  stacked PC is in the loop", (pc >= (uint32_t)f && pc <= (uint32_t)f + 8) || pc == (uint32_t)f + 14, 1);
+    }
 
     // ---- level 6 against a mask of 6: not delivered, stays posted ----
     np = 0; w(0x7C00); w(0x5286); w(0x0C86); wl(2000000); w(0x66F6); w(0x4E4F); // MOVEQ #0,D6; ADDQ; CMPI.L #2000000,D6; BNE; TRAP #15

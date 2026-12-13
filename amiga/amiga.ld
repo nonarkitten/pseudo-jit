@@ -9,6 +9,7 @@ SECTIONS {
         *(.text.start)
         *(.text*)
         *(.rodata*)
+        . = ALIGN(4);                   /* (else an empty .data's own alignment would put padding between the two marks) */
         __data_start = .;
         *(.data*)
         __data_end = .;

@@ -138,7 +138,11 @@ pjit_blk_cont:
 	ldr	r1, [r8, #BLK_N_ROUTE]
 	add	r1, r1, #1
 	str	r1, [r8, #BLK_N_ROUTE]
-	ldrb	r1, [r5, #CPU_IRQ_LEVEL]        @ the poll: a posted level that beats the SR mask is delivered now, at this boundary (the flag only brought us here)
+	ldr	r2, [r5, #CPU_IRQ_FLAG]         @ the latch brought us here: a heartbeat too, perhaps
+	cmp	r2, #0
+	beq	96f
+	BEAT_POLL r2, r3
+96:	ldrb	r1, [r5, #CPU_IRQ_LEVEL]        @ the poll: a posted level that beats the SR mask is delivered now, at this boundary (the flag only brought us here)
 	IRQ_VERIFY r1, r2, r3
 	mov	r2, #0
 	str	r2, [r5, #CPU_IRQ_FLAG]

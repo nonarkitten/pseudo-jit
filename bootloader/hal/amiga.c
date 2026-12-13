@@ -11,6 +11,7 @@
  * Copyright (c) 2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
+#include "stage.h"
 #include "main.h"
 #include "gpak.h"
 #include "amiga.h"
@@ -78,13 +79,13 @@ uint32_t AmigaCompare(const void* copy, uint32_t src, uint32_t bytes) {
 
 /* A ROM read through the bus for MapROM or the flash: read, read again and compare, and check a Kickstart's sum; a few tries, each line of the console saying why. */
 int AmigaCopyROM(void* dst, uint32_t src, uint32_t bytes) {
-    const uint32_t step = 0x2000u;                                 /* between looks at ESC */
+    const uint32_t step = 0x2000u;                                 /* between feeds of the watchdog */
     uint32_t i, bad;
     int k;
 
     for (k = 0; k < ROM_COPY_TRIES; k++) {
-        for (i = 0; i < bytes; i += step) { AmigaCopy((uint8_t*)dst + i, src + i, step); if (uart_break) return -2; }
-        for (i = 0, bad = 0; i < bytes; i += step) { bad += AmigaCompare((uint8_t*)dst + i, src + i, step); if (uart_break) return -2; }
+        for (i = 0; i < bytes; i += step) { AmigaCopy((uint8_t*)dst + i, src + i, step); WatchdogFeed(); }
+        for (i = 0, bad = 0; i < bytes; i += step) { bad += AmigaCompare((uint8_t*)dst + i, src + i, step); WatchdogFeed(); }
         if (bad) printf("ROM at %06lX: %lu words read differently twice: reading it again\n", (unsigned long)src, (unsigned long)bad);
         else if (!KickstartSumOK(dst, bytes)) printf("ROM at %06lX: a bad Kickstart checksum: reading it again\n", (unsigned long)src);
         else return 0;
@@ -157,15 +158,6 @@ void AmigaCheckLanes(void) {
     if (p >= 0 && (p ? LANES_SWAPPER : LANES_STRAIGHT) != was) StoreKind(p ? LANES_SWAPPER : LANES_STRAIGHT);
     if (p < 0 || (p ? LANES_SWAPPER : LANES_STRAIGHT) != rom) printf("Data lines: the supply test %s; this boot follows the ROM\n", p < 0 ? "cannot tell" : "agrees with the old record");
     UseLanes(rom, LANES_FROM_ROM);
-}
-
-int AmigaRetestLanes(void) {
-    int p = GPPowerTest();
-
-    if (p < 0) return -1;
-    UseLanes(p ? LANES_SWAPPER : LANES_STRAIGHT, LANES_FROM_TEST);
-    StoreKind(amiga_lanes);
-    return amiga_lanes;
 }
 
 const char* AmigaLanesName(void) {

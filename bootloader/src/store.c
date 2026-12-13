@@ -9,18 +9,15 @@
 #include <string.h>
 #include "flash.h"
 #include "store.h"
+#include "stage.h"
 #include "init.h"
 #include "config.h"
 #include "am335x_regs.h"
 
 #define CHUNK     128u                  /* bytes per page program and per read-back */
 #define BULK      4096u                 /* bytes per bulk read */
-#define HDR_SIZE  0x100u                /* the header page in front of a slot's data */
+#define HDR_SIZE  SLOT_HDR              /* the header page in front of a slot's data */
 #define CRC_POLY  0xEDB88320u
-
-#define BAD_WORD  0x10u                 /* after the header: erased (0xFFFFFFFF) while the slot is good */
-
-typedef struct { uint32_t magic, len, crc, seq; } hdr_t;       /* seq: 0 in slots written before there were two PJIT slots */
 
 /* CRC-32 (reflected), slicing by 4: one word load and four table lookups per 4 bytes (about 10x fewer instructions than a bytewise loop). The 4 KB table is built on first use. */
 static uint32_t crc_t[4][256];
@@ -49,11 +46,11 @@ uint32_t crc32_update(uint32_t crc, const void *buf, uint32_t len) {
     return crc;
 }
 
-int StoreWrite(uint32_t off, uint32_t max, uint32_t magic, const void *src, uint32_t len, uint32_t seq) {
+int StoreWrite(uint32_t off, uint32_t max, uint32_t magic, const void *src, uint32_t len, uint32_t seq, uint32_t iface, const char *build) {
     const uint8_t *s = (const uint8_t *)src;
     uint32_t crc, end, a, i, n, back = 0xFFFFFFFFu;
     uint8_t b[CHUNK];
-    hdr_t h;
+    slot_hdr_t h;
 
     if (len == 0 || len > max - HDR_SIZE) return STORE_TOO_BIG;
     crc = ~crc32_update(0xFFFFFFFFu, src, len);
@@ -66,40 +63,37 @@ int StoreWrite(uint32_t off, uint32_t max, uint32_t magic, const void *src, uint
     }
     for (i = 0; i < len; i += CHUNK) { n = (len - i < CHUNK) ? len - i : CHUNK; ReadSPIBlock(off + HDR_SIZE + i, b, n); back = crc32_update(back, b, n); }
     if (~back != crc) { printf("\nVerify failed\n"); return STORE_VERIFY; }
-    h.magic = magic; h.len = len; h.crc = crc; h.seq = seq;
+    memset(&h, 0xFF, sizeof h);                                 /* the state bytes and the padding stay erased */
+    h.magic = magic; h.len = len; h.crc = crc; h.seq = seq; h.iface = iface;
+    for (i = 0; build && build[i] && i < sizeof h.build - 1; i++) h.build[i] = build[i];
+    h.build[i] = 0;
     WriteSPIBlock(off, &h, sizeof h);
     printf("\nStored %lu bytes, CRC %08lX\n", (unsigned long)len, (unsigned long)crc);
     return STORE_OK;
 }
 
+/* The header and its bad byte; no CRC. */
+int StoreHeader(uint32_t off, uint32_t max, uint32_t magic, slot_hdr_t *h) {
+    ReadSPIBlock(off, h, sizeof *h);
+    if (h->magic != magic || h->len == 0 || h->len > max - HDR_SIZE) return STORE_ABSENT;
+    return h->bad ? STORE_OK : STORE_MARKED_BAD;
+}
+
+void StoreProgram(uint32_t off, uint32_t at) {
+    uint8_t zero = 0;
+
+    WriteSPIBlock(off + at, &zero, sizeof zero);
+}
+
+void StoreMarkBad(uint32_t off) { StoreProgram(off, SLOT_AT_BAD); }
+
 /* Reads the stored image through ReadSPIBulk (32-bit words, 48 MHz, fast read: 0.5 -> ~5 MB/s) straight into dst (or into a scratch buffer when only the check is wanted); the CRC
    in the header decides. A mismatch at 48 MHz is retried once at 24 MHz (a flash or a board that cannot take the fast clock): spi_bulk_div stays at 1 after that. */
-int StoreInfo(uint32_t off, uint32_t max, uint32_t magic, uint32_t *len, uint32_t *crc, uint32_t *seq) {
-    uint32_t bad;
-    hdr_t h;
-
-    ReadSPIBlock(off, &h, sizeof h);
-    if (h.magic != magic || h.len == 0 || h.len > max - HDR_SIZE) return STORE_ABSENT;
-    if (len) *len = h.len;
-    if (crc) *crc = h.crc;
-    if (seq) *seq = h.seq;
-    ReadSPIBlock(off + BAD_WORD, &bad, sizeof bad);
-    return bad == 0xFFFFFFFFu ? STORE_OK : STORE_MARKED_BAD;
-}
-
-int StoreHeader(uint32_t off, uint32_t max, uint32_t magic, uint32_t *len, uint32_t *seq) { return StoreInfo(off, max, magic, len, 0, seq); }
-
-void StoreMarkBad(uint32_t off) {
-    uint32_t zero = 0;
-
-    WriteSPIBlock(off + BAD_WORD, &zero, sizeof zero);
-}
-
 int StoreLoad(uint32_t off, uint32_t max, uint32_t magic, void *dst, uint32_t *len, uint32_t *seq) {
     uint8_t *d = (uint8_t *)dst, *p;
     uint32_t crc, i, n, n4;
     int attempt, err;
-    hdr_t h;
+    slot_hdr_t h;
 
     ReadSPIBlock(off, &h, sizeof h);
     if (h.magic != magic || h.len == 0 || h.len > max - HDR_SIZE) return STORE_ABSENT;
@@ -114,7 +108,7 @@ int StoreLoad(uint32_t off, uint32_t max, uint32_t magic, void *dst, uint32_t *l
             err = spi_bulk_err;
             if (n & 3u) ReadSPIBlock(off + HDR_SIZE + i + n4, p + n4, (uint8_t)(n & 3u));
             crc = crc32_update(crc, p, n);
-            if (uart_break) return STORE_ABSENT;
+            WatchdogFeed();
         }
         if (!err && ~crc == h.crc) break;
         if (spi_bulk_mode == 0 && attempt == 0)      { spi_bulk_mode = 1; info("(flash FIFO read %s: retrying word by word)\n", err ? "stalled" : "failed the CRC"); continue; }

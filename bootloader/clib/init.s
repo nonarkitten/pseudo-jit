@@ -85,10 +85,13 @@ Entry:
         LDR     pc, =Prefetch_Handler   /* 0xC  Prefetch Abort */
         LDR     pc, =Abort_Handler      /* 0x10 Data Abort */
         B .                             /* 0x14 Reserved */
-        LDR     pc, =IRQ_Handler        /* 0x18 IRQ (Regular IRQ)*/
+        LDR     pc, irq_target          /* 0x18 IRQ: IRQ_Handler, or the staged boot's bootloader, which passes ours on (src/stage.c) */
         LDR     pc, =FIQ_Handler        /* 0x18 FIQ (Fast IRQ) */
         .word   0x474F4C42              /* 0x20 'BLOG' and the address of the console log (src/request.h), for a debugger */
         .word   console_log
+        .global irq_target
+irq_target:
+        .word   IRQ_Handler             /* 0x28 where the IRQ vector goes */
 
 @ Each of these will remain in SRAM and can be overridden by the
 @ main application at a latter date and serve as stubs until then
@@ -100,6 +103,7 @@ Prefetch_Handler:
         BKPT
 Abort_Handler:
         BKPT
+        .global IRQ_Handler
 IRQ_Handler:
         SUB     lr, lr, #4
         STMFD   sp!, {r0-r3, r12, lr}
@@ -120,7 +124,7 @@ Default_Handler:
 
 Reset_Handler:
 @
-@ How the bootloader was started: r0 = JTAG_MAGIC and r1 from a debugger (src/request.h), r0 = the boot parameters from the ROM
+@ How the runtime was started: r0 = the handoff from the staged boot's bootloader (src/stage.c), or r0 = JTAG_MAGIC and r1 from a debugger (src/request.h)
 @
         LDR   r2, =jtag_entry
         STMIA r2, {r0, r1}
@@ -208,20 +212,6 @@ Reset_Handler:
         MOV     r0,#0x40000000
         FMXR    FPEXC, r0                        @ Set Neon/VFP Enable bit
 
-@
-@ Disable the watchdog
-@
-        LDR     r0, =0x44E35000	                  @@ load SOC_WDT_1_REGS
-        LDR	    r1, =0xAAAA
-        STR	    r1, [r0, #0x48]	                  @@ store 0xaaaa to WDT_WSPR
-1:      LDR	    r1, [r0, #0x34]	                  @@ loop until WDT_WWPS is 0
-        CMP	    r1, #0x0
-        BNE	    1b
-        LDR	    r1, =0x5555
-        STR	    r1, [r0, #0x48]	                  @@ store 0x5555 to WDT_WSPR
-2:	    LDR	    r1, [r0, #0x34]	                  @@ loop until WDT_WWPS is 0
-        CMP	    r1, #0x0
-        BNE	    2b
 @
 @ Clear the BSS section here
 @

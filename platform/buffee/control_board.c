@@ -12,7 +12,16 @@
 #include "control.h"
 #include "buffee.h"
 
-volatile int uart_break;                        /* (the bootloader's store.c reads it; nothing sets it here) */
+/* the staged boot's watchdog (1.5 s), fed in the runtime code's long flash work */
+#define WDT1_WWPS (*(volatile uint32_t *)BUFFEE_IO(0x44E35034u))
+#define WDT1_WTGR (*(volatile uint32_t *)BUFFEE_IO(0x44E35030u))
+
+void WatchdogFeed(void)
+{
+    static uint32_t n;
+
+    if (!(WDT1_WWPS & (1u << 3))) WDT1_WTGR = ++n;
+}
 
 void ctl_hw_init(void)
 {

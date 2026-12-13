@@ -6,10 +6,10 @@
 #  platform/buffee).  Buffee payloads are built with FC=1 (their own VARIANT, `buffee`, unless you name one).
 # ======================================================================================================================================
 
-BBB_INCLUDES = $(INCLUDES) -Iplatform/beaglebone -Iplatform/buffee -Igolden
+BBB_INCLUDES = $(INCLUDES) -Iplatform/beaglebone -Iplatform/buffee -Igolden -Iminiboot
 BBB_CFLAGS   = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -O1 -g -Wall $(BBB_INCLUDES) $(BLK_CEXTRA) $(EXTRA_CFLAGS) \
                $(if $(findstring PJIT_ITRACE,$(ASX))$(findstring PJIT_RTRACE,$(ASX)),-DTRACE_RING)    # (the 512 KB trace ring only where something writes it)
-BBB_ASFLAGS  = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -Iplatform/beaglebone -Iplatform/buffee -I$(GEN) \
+BBB_ASFLAGS  = -mcpu=cortex-a8 -marm -ffreestanding -nostdlib -g -Ipjit -Iplatform -Iplatform/beaglebone -Iplatform/buffee -Iminiboot -I$(GEN) \
                -Wa,--defsym,PJIT_A8=1 -Wa,--defsym,PJIT_A8_HZ=1000000000 $(CORE_ASM) $(BUFFEE_ASM) $(BBB_ASEXTRA) $(ASX)
 BBB_LDFLAGS  = -nostdlib -Wl,--build-id=none
 BBB_LD      ?= platform/beaglebone/bbb.ld
@@ -44,10 +44,11 @@ BBB_CORE_OBJS = $(patsubst %.c,$(BO)/%.o,$(PJIT_C_SRCS)) $(patsubst %.s,$(BO)/%.
                 $(BO)/platform/pjit_libc.o $(BO)/platform/mmu_stub.o $(BO)/platform/arm_cache.o $(BO)/platform/cp15.o $(BO)/platform/mem_be.o
 BBB_TABLE_OBJS = $(BO)/tables.o $(BO)/btables.o
 BBB_OBJS    = $(BBB_CORE_OBJS) $(BO)/platform/beaglebone/boot.o $(BO)/platform/beaglebone/bbb.o $(BBB_TABLE_OBJS)
-# the control page (platform/buffee/control.c): the bootloader's own flash, EEPROM and settings code built into the payload, its registers where the payload maps them
-BUFFEE_BL_SRCS = bootloader/hal/flash.c bootloader/hal/i2c0.c bootloader/hal/config.c bootloader/hal/dmtimer.c bootloader/src/store.c bootloader/src/settings_set.c
+# the control page (platform/buffee/control.c): the runtime's own flash, EEPROM and settings code built into the payload, its registers where the payload maps them
+BUFFEE_BL_SRCS = bootloader/hal/flash.c bootloader/hal/i2c0.c bootloader/hal/config.c bootloader/hal/dmtimer.c bootloader/src/store.c bootloader/src/settings_set.c \
+                 miniboot/slot.c miniboot/window.c
 BUFFEE_BL_OBJS = $(patsubst %.c,$(BO)/bl/%.o,$(BUFFEE_BL_SRCS)) $(BO)/platform/buffee/control_board.o
-BUFFEE_BL_FLAGS = -DBUFFEE_PAYLOAD -include platform/buffee/bootloader_shim.h -Ibootloader/inc -Ibootloader/src -Wno-unused-variable -Wno-unused-but-set-variable
+BUFFEE_BL_FLAGS = -DBUFFEE_PAYLOAD -include platform/buffee/bootloader_shim.h -Ibootloader/inc -Ibootloader/src -Iminiboot -Wno-unused-variable -Wno-unused-but-set-variable
 $(patsubst %.c,$(BO)/bl/%.o,$(BUFFEE_BL_SRCS)): $(BO)/bl/%.o: %.c platform/buffee/bootloader_shim.h $(BBB_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(BBB_CFLAGS) $(BUFFEE_BL_FLAGS) -MMD -MP -c $< -o $@
@@ -56,7 +57,7 @@ $(BO)/platform/buffee/control_board.o: platform/buffee/control_board.c platform/
 	$(CC) $(BBB_CFLAGS) $(BUFFEE_BL_FLAGS) -MMD -MP -c $< -o $@
 $(BO)/platform/buffee/control.o: platform/buffee/control.c platform/buffee/control.h $(BBB_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(BBB_CFLAGS) -Ibootloader/inc -Ibootloader/src -MMD -MP -c $< -o $@
+	$(CC) $(BBB_CFLAGS) -Ibootloader/inc -Ibootloader/src -Iminiboot -MMD -MP -c $< -o $@
 BUFFEE_OBJS = $(BBB_CORE_OBJS) $(BBB_TABLE_OBJS) $(BO)/platform/buffee/buffee.o $(BO)/platform/buffee/boot.o $(BO)/platform/buffee/control.o $(BUFFEE_BL_OBJS)
 
 # ONBUFFEE=1: the BeagleBone benchmarks (tests/bbb) linked with the Buffee board layer instead, to run on a Buffee (make ONBUFFEE=1 VARIANT=onbuffee build/onbuffee/buffee/bbb_dhrystone.lzt)
@@ -94,14 +95,15 @@ bbb-%: $(BBB)/%.bin
 	@ls -l $<
 
 # ---- Buffee payloads and bundles -------------------------------------------------------------------------------------------------
-# `make bundle-boot` -> $(BUNDLES)/buffee_boot.lzt: the LZTB bundle the bootloader's menu 2 receives over xmodem (or its flash slot
-# stores; docs/buffee/BUFFEE_MAP.md).   `make buffee-hello` stops at the ELF.   Tests: tests/buffee/.
+# `make bundle-boot` -> $(BUNDLES)/buffee_boot.lzt: the LZTB bundle (RN runs it once from RAM, `make
+# build/<variant>/buffee/<name>.slot` wraps it for a PJIT slot; docs/buffee/BUFFEE_MAP.md).   `make buffee-hello` stops at the ELF.   Tests: tests/buffee/.
 BUFFEE_TESTS = buffee_chips buffee_floppy buffee_fc buffee_weight buffee_shotgun buffee_cia4 buffee_top buffee_endian buffee_hello \
 	buffee_boot buffee_fried buffee_blit buffee_bus buffee_reroll buffee_speed buffee_peekrom buffee_smc buffee_abort buffee_regtest \
-	buffee_blitdur buffee_chipfull buffee_crumbs buffee_kspeed buffee_gpreset buffee_boardkind buffee_minimigcfg buffee_mouse buffee_ide buffee_audio buffee_probe buffee_busdma
+	buffee_blitdur buffee_chipfull buffee_crumbs buffee_kspeed buffee_gpreset buffee_boardkind buffee_minimigcfg buffee_mouse buffee_ide buffee_audio buffee_probe buffee_busdma buffee_slot2 buffee_hang
 
 $(patsubst %,$(BBB)/%.elf,$(BUFFEE_TESTS)): $(BBB)/%.elf: $(BO)/tests/%.o $(BUFFEE_OBJS) platform/buffee/pjit_dram.ld
-	$(CC) $(BBB_CFLAGS) $(BBB_LDFLAGS) -T platform/buffee/pjit_dram.ld $(BUFFEE_OBJS) $< -o $@ -lgcc
+	$(CC) $(BBB_CFLAGS) $(BBB_LDFLAGS) -T platform/buffee/pjit_dram.ld $(BUFFEE_OBJS) $(MOVE_OBJS_$*) $< -o $@ -lgcc
+
 	$(OBJDUMP) -d $@ > $(BBB)/$*.lst
 
 $(BUNDLES)/%.lzt: $(BBB)/%.elf | $(BUNDLES)
@@ -136,13 +138,16 @@ $(A8DIR)/%.elf: $(BO)/tests/%.o $(BBB_CORE_OBJS) $(BBB_TABLE_OBJS) $(A8_GLUE) pl
 a8-test: toolchain-check $(patsubst %,$(A8DIR)/%.elf,$(A8_TESTS))
 	@bash tests/run_a8.sh $(A8DIR) $(A8_TESTS)
 
-# ---- the Buffee bootloader (bootloader/) ----------------------------------------------------------------------------------------
-# Two images of the same source: asn (the one to flash) and asn_cal (also prints the clock-phase calibration). Output: build/bootloader/<BL>/bootloader.bin.
+# ---- the runtime (bootloader/), the staged boot's second stage ------------------------------------------------------------------
+# Two images of the same source: asn (the one to flash) and asn_cal (also prints the clock-phase calibration). Output: build/bootloader/<BL>/bootloader.bin, and
+# runtime.slot, the slot image (`make runtime-slot`: what XMODEM sends into runtime slot 1 and the JTAG installer stores).
 # Steps: the GreenPAK register image (tools/buffee/gen_asn_image.py -> bootloader/greenpak/asn_image.h), the PRU firmware (pru-gcc -> bootloader/src/pru_*.c),
 # then bootloader/makefile.   docs/getting-started.md says where to get pru-gcc.
 BL ?= asn
-# the release, in the boot banner and the menu
-BL_VERSION ?= 1.0
+# the release, in the boot banners
+BL_VERSION ?= 1.1.1
+# the interface version between the runtime and PJIT (bootloader/inc/stage.h): a runtime's slot header names its own, a PJIT slot's the one it needs
+RT_IFACE := $(shell sed -n 's/^\#define RT_IFACE *\([0-9]*\)u.*/\1/p' bootloader/inc/stage.h)
 BL_DEFS_asn =
 BL_DEFS_asn_cal = -DASN_CAL_DIAG
 BL_DIR = build/bootloader/$(BL)
@@ -168,30 +173,50 @@ $(BL_DIR)/bootloader.bin: FORCE build/bootloader/asn_image.stamp build/bootloade
 
 bootloader: $(BL_DIR)/bootloader.bin
 
+# the move from 1.1 (platform/buffee/move11.c): the Kickstart bundle carries the bootloader and the runtime, and installs them when 1.1's bootloader starts it.
+# The bundle then has to fit 1.1's PJIT slots (448 KB with their header page): `make firmware` checks it.
+MOVE_OBJS_buffee_boot = $(BO)/platform/buffee/move11.o $(BO)/platform/buffee/move_images.o
+$(BBB)/buffee_boot.elf: $(MOVE_OBJS_buffee_boot)
+$(BO)/platform/buffee/move_images.o: platform/buffee/move_images.S build/miniboot/miniboot.bin $(BL_DIR)/runtime.slot $(BBB_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(BBB_ASFLAGS) '-DMOVE_BOOT="$(abspath build/miniboot/miniboot.bin)"' '-DMOVE_RT="$(abspath $(BL_DIR)/runtime.slot)"' -c $< -o $@
+$(BO)/platform/buffee/move11.o: platform/buffee/move11.c $(BBB_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(BBB_CFLAGS) -MMD -MP -c $< -o $@
+
+$(BL_DIR)/runtime.slot: $(BL_DIR)/bootloader.bin tools/buffee/mkslot.py
+	python3 tools/buffee/mkslot.py --kind runtime --iface $(RT_IFACE) --build "runtime $(MB_BUILD)" $< $@
+runtime-slot: $(BL_DIR)/runtime.slot
+
+# a PJIT bundle as a slot image (`make build/<variant>/buffee/<name>.slot`): what XMODEM sends into PJIT slot 1
+%.slot: %.lzt tools/buffee/mkslot.py
+	python3 tools/buffee/mkslot.py --kind pjit --iface $(RT_IFACE) --build "PJIT $(MB_BUILD)" $< $@
+
 # ---- make firmware ----------------------------------------------------------------------------------------------------------------
-# What goes on a board: the bootloader (flash sector 0) and the standard Kickstart bundle (flash slot PJIT): the interpreter, slot cache and
-# blocks, the Amiga window, the pace governor at 100% of a 68000, RAM code translated where the platform's map says.   -> build/firmware/{bootloader.bin,buffee_boot.lzt}
-# and the JTAG installer next to them. Install them over the UART with tools/buffee/restore_bootloader.py and restore_state.py (docs/getting-started.md),
-# or over JTAG with buffee_jtag.py (docs/getting-started-jtag.md). `make firmware-zip` packs the three and the `buffee` floppy (make adf) with the two bring-up
-# guides, the release notes and the licence notices.
+# What goes on a board (docs/buffee/BOOT_STAGES.md): the bootloader (flash offset 0), the runtime's slot image (runtime slot 1) and the standard Kickstart bundle's
+# slot image (PJIT slot 1): the interpreter, slot cache and blocks, the Amiga window, the pace governor at 100% of a 68000, RAM code translated where the platform's
+# map says.   -> build/firmware/{miniboot.bin,runtime.slot,buffee_boot.slot}, with the installers next to them: tools/buffee/install.py over the UART
+# (docs/getting-started.md), buffee_jtag.py over JTAG (docs/getting-started-jtag.md). `make firmware-zip` packs them with the `buffee` floppy (make adf), the two
+# bring-up guides, the release notes and the licence notices.
 FIRMWARE_CEXTRA = -DCLEAN -DPACE=100
 FIRMWARE_ASX    = -Wa,--defsym,PJIT_PACE=1
-firmware: bootloader
-	$(MAKE) VARIANT=fw BLK_CEXTRA='$(FIRMWARE_CEXTRA)' ASX='$(FIRMWARE_ASX)' bundle-boot
-	@mkdir -p build/firmware
-	cp build/bootloader/asn/bootloader.bin build/firmware/bootloader.bin
-	cp build/fw/buffee/buffee_boot.lzt build/firmware/buffee_boot.lzt
-	cp tools/buffee/buffee_jtag.py build/firmware/buffee_jtag.py
+FIRMWARE_TOOLS  = tools/buffee/install.py tools/buffee/frame.py tools/buffee/uart.py tools/buffee/buffee_jtag.py
+firmware: miniboot runtime-slot
+	$(MAKE) VARIANT=fw BLK_CEXTRA='$(FIRMWARE_CEXTRA)' ASX='$(FIRMWARE_ASX)' bundle-boot build/fw/buffee/buffee_boot.slot
+	@python3 -c "import os,sys; n = os.path.getsize('build/fw/buffee/buffee_boot.lzt'); sys.exit('the bundle is %d bytes: over the 458496 of a 1.1 PJIT slot, which the move from 1.1 needs' % n if n > 458496 else 0)"
+	@rm -rf build/firmware && mkdir -p build/firmware
+	cp build/miniboot/miniboot.bin $(BL_DIR)/runtime.slot build/fw/buffee/buffee_boot.slot build/fw/buffee/buffee_boot.lzt $(FIRMWARE_TOOLS) build/firmware/
 	@ls -l build/firmware
 
 FIRMWARE_ZIP = build/firmware/buffee-firmware.zip
 firmware-zip: firmware adf
 	rm -rf build/firmware/zip $(FIRMWARE_ZIP)
 	mkdir -p build/firmware/zip/buffee-firmware
-	cp build/firmware/bootloader.bin build/firmware/buffee_boot.lzt build/firmware/buffee_jtag.py build/amiga/buffee.adf RELEASE_NOTES.md LICENSE NOTICE build/firmware/zip/buffee-firmware/
+	cd build/firmware && cp miniboot.bin runtime.slot buffee_boot.slot buffee_boot.lzt $(notdir $(FIRMWARE_TOOLS)) zip/buffee-firmware/
+	cp build/amiga/buffee.adf RELEASE_NOTES.md LICENSE NOTICE build/firmware/zip/buffee-firmware/
 	cp -R LICENSES build/firmware/zip/buffee-firmware/
 	cp docs/getting-started-jtag.md docs/getting-started.md build/firmware/zip/buffee-firmware/
 	cd build/firmware/zip && zip -qr ../buffee-firmware.zip buffee-firmware
 	@unzip -l $(FIRMWARE_ZIP)
 
-.PHONY: bbb-all bootloader firmware firmware-zip a8-test
+.PHONY: bbb-all bootloader runtime-slot firmware firmware-zip a8-test

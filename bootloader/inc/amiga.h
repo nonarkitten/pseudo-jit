@@ -11,7 +11,6 @@ extern int amiga_lanes;                                     /* LANES_SWAPPER or 
 extern int amiga_lanes_from;                                /* LANES_FROM_* */
 void     AmigaFindLanes(void);                              /* before the bus runs: the EEPROM's board kind, or the GreenPAK supply test (stored); picks the GreenPAK design */
 void     AmigaCheckLanes(void);                             /* once the host let RESET go: the Kickstart's JMP word (see amiga.c for when it counts) */
-int      AmigaRetestLanes(void);                            /* the supply test again (menu), stored: LANES_*, or -1 when it cannot tell */
 const char* AmigaLanesName(void);
 const char* AmigaLanesFrom(void);
 uint16_t AmigaRead16(uint32_t a);                           /* the word at an even address, as the 68000 sees it */
@@ -23,6 +22,6 @@ int      AmigaBusTest(void);                                    /* every line to
 void     AmigaCopy(void* dst, uint32_t src, uint32_t bytes);   /* bytes (even) from the Amiga's bus into RAM, in the Amiga's byte order */
 int      KickstartSumOK(const void* image, uint32_t bytes);   /* 0 for a Kickstart (first word 1111 or 1114) whose checksum is wrong, else 1 */
 uint32_t AmigaCompare(const void* copy, uint32_t src, uint32_t bytes);  /* reads the bus again: the words that differ from the copy */
-int      AmigaCopyROM(void* dst, uint32_t src, uint32_t bytes);        /* a copy read twice the same (and a right Kickstart checksum): 0, else -1 (-2: ESC) */
+int      AmigaCopyROM(void* dst, uint32_t src, uint32_t bytes);        /* a copy read twice the same (and a right Kickstart checksum): 0, else -1 */
 
 #endif

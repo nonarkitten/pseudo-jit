@@ -1,13 +1,11 @@
 /*
- * settings.c -- the settings page of the menu: the EEPROM settings (config.h) as a numbered list, one value changed at a time. Changes are used from then on (by the
- * next PJIT started from the menu); leaving the page offers to save them in the EEPROM, otherwise they last until the board is reset. What a typed value means:
- * settings_set.c.
+ * settings.c -- the EEPROM settings (config.h) as a numbered list, for the status a request prints. What a value means: settings_set.c.
  *
  * Copyright (c) 2020-2026 Renee Cousins, the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
 #include "main.h"
-#include "console.h"
+#include "settings_set.h"
 
 #define MAX_REGIONS   4
 
@@ -44,23 +42,4 @@ void SettingsShow(void) {
            settings.post_full ? "full" : "short", settings.post_nobus ? "" : "bus");
     printf("11. Restore the defaults\n");
     printf(" 0. Back\n");
-}
-
-void SettingsMenu(void) {
-    char v[48];
-    int changed = 0, item;
-
-    for (;;) {
-        SettingsShow();
-        item = MenuChoice();
-        if (item == 0) break;
-        if (item == ITEM_DEFAULTS) {
-            if (Confirm("Restore the default settings")) { config_set_defaults(&settings); changed = 1; }
-        } else if (item >= 1 && item < ITEM_DEFAULTS) {
-            changed |= SettingsSet(item, Ask("New value: ", v, sizeof v));
-        }
-    }
-    if (!changed) return;
-    if (Confirm("Save the settings in the EEPROM")) SaveConfigEEPROM();
-    else printf("Kept until the board is reset\n");
 }

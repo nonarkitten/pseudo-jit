@@ -44,7 +44,7 @@ ENTRY(Entry)
 
 MEMORY
 {
-    OCRAM : ORIGIN = 0x402F0400, LENGTH = 0x1FC00
+    OCRAM : ORIGIN = 0x402F0400, LENGTH = 0x1BC00     /* up to the staged boot's bootloader at 0x4030C000 */
 }
 
 SECTIONS
@@ -66,7 +66,12 @@ SECTIONS
  	/* zeroed global and static variables */
  	. = ALIGN(32);
  	_bss_start = .;
- 	.bss :  { *(.bss .bss.* COMMON) } > OCRAM       /* -fdata-sections gives every variable its own .bss.name: without the pattern they became orphans outside _bss_start.._bss_end and were never cleared */
+ 	.bss :  { *(.bss .bss.* COMMON) . = ALIGN(32); _bss_end = .; } > OCRAM   /* -fdata-sections gives every variable its own .bss.name: without the pattern they became orphans outside _bss_start.._bss_end and were never cleared */
+
+ 	/* the console log, after the .bss and so in the OCMC RAM (0x40300000 up), which the AHB-AP reaches (the internal SRAM below it it does not). It is not
+ 	   cleared: it outlives a reset of the board, so the next boot (and the `buffee` command) can read what came before; main() starts it afresh only when its
+ 	   header is not right (a power-on) */
+ 	.log ALIGN(32) (NOLOAD) : { *(.log) } > OCRAM
 
  	/* Put the stack inside the BSS to simplify clearing */
  	. = ALIGN(32);
@@ -74,12 +79,7 @@ SECTIONS
  	{
  		_stack_end = .;  /* the danger zone! */
  		/* . = . + 0x2000;  4kB of stack memory */
-        _stack_top = ORIGIN(OCRAM) + 0x1BC00 - 8;     /* the MMU table owns 0x4030C000 ~ 0x4030FFFF */
+        _stack_top = ORIGIN(OCRAM) + LENGTH(OCRAM) - 8;     /* the bootloader owns 0x4030C000 ~ 0x4030FFFF */
  		/* _stack_top = .;  stack grows upwards */
  	} > OCRAM
-
- 	. = ALIGN(32);
- 	_bss_end = .;
-
- 	.mmu 0x4030C000 (NOLOAD) : { *(.mmu_table) } > OCRAM
  }

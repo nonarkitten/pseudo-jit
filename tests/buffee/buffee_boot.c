@@ -217,7 +217,7 @@ int main(void)
     buffee_sampler_start(FREEZEWATCH);              /* the freeze watch's tick (and the PROF tally) */
 #endif
 #ifdef PROFILE
-    buffee_sampler_start(PROFILE);                  /* a sample every PROFILE host cycles, tallied for the ESC report's PROF line */
+    buffee_sampler_start(PROFILE);                  /* a sample every PROFILE host cycles, tallied for the exit report's PROF line */
 #endif
 #ifdef HANGWDT
     {   /* hang diagnosis: the SoC watchdog WDT1 resets the board HANGWDT seconds after the guest starts (never kicked); with -DCRUMBS the last translations / write faults are in the PRU shared RAM (buffee_crumbs prints them) */
@@ -240,7 +240,7 @@ int main(void)
         uint8_t *bp = romp + (hit - 0xF80000); int ki = hit == 0xF8293E ? 0 : hit == 0xFBD3F6 ? 1 : 2; bp[0] = saved[ki] >> 8; bp[1] = saved[ki]; CP15DCacheCleanFlushBuff((uint32_t)bp, 2); pjit_cache_flush(); pc = hit;
     }
     if (r == PJIT_VEC_HALT) {                       /* a double fault: a bus or address error whose handler address is odd. A 68000 halts until the Amiga is reset, and so does this */
-        printf("HALT at $%06X: a double fault (the %s error's handler is at $%08X, an odd address); waiting for the Amiga's reset (ESC x3: the menu)\n",
+        printf("HALT at $%06X: a double fault (the %s error's handler is at $%08X, an odd address); waiting for the Amiga's reset (or BUF![EX])\n",
                (unsigned)((uint32_t)cpu->pc - 2), cpu->r1 == 2 ? "bus" : "address", (unsigned)cpu->r0);
         printf("exceptions delivered (vector@PC, last 16):"); for (int j = 16; j >= 1; j--) { uint32_t e = ((pjit_dlog_pos / 8 - j) & 31) * 2; printf(" %u@%08X", (unsigned)pjit_dlog[e], (unsigned)pjit_dlog[e + 1]); } printf("\n");
         for (int i = 0; i < 8; i++) printf(" D%d=%08X", i, pjit_get_dn(i));
@@ -250,7 +250,7 @@ int main(void)
         { extern uint32_t pjit_oddvec[9]; printf(" odd handler addresses: %u; the first: vector %u (entry $%06X) read $%08X at guest PC $%06X\n", (unsigned)pjit_oddvec[4], (unsigned)pjit_oddvec[0],
                                                 (unsigned)pjit_oddvec[1], (unsigned)pjit_oddvec[2], (unsigned)pjit_oddvec[3]); }
         printf(" vectors 0-15:"); for (uint32_t a = 0; a < 0x40; a += 4) printf(" %04X%04X", buffee_peek16(a), buffee_peek16(a + 2)); printf("\n");
-        __asm__ volatile("cpsie i");                /* the Amiga's RESET line and the UART interrupt (ESC x3) end the wait */
+        __asm__ volatile("cpsie i");                /* the Amiga's RESET line and the bootloader's EX end the wait */
         while (!buffee_reset_pending) __asm__ volatile("wfi");
         return BUFFEE_RESET_EXIT;
     }

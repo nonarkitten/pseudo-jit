@@ -20,10 +20,7 @@ extern void UART0Write(int c);
 extern int  UART0Ready(void);                       /* a byte is waiting */
 extern char UART0Read(void);
 extern int  UART0Getkey(void);                      /* a byte, or -1 if none */
-extern void UART0Flush(void);                       /* drop what was typed, clear the ESC flags */
-extern volatile int uart_esc_seen;                  /* an ESC arrived: the boot stops at the menu */
-extern volatile int uart_break;                     /* three ESC in a row: whatever runs stops at its next safe point */
-extern volatile int uart_break_enable;              /* 0 while xmodem runs */
+extern void UART0Flush(void);                       /* drop what was typed */
 extern void InitDMTimer(void);                      /* the 24 MHz timer that all waits use */
 extern double ReadDMTimerSeconds(void);
 extern void WaitUSDMTimer(uint32_t us);
@@ -42,8 +39,8 @@ extern void GPSupplyDip(uint32_t ms);               /* M1 low for ms, then high 
 extern void AssertReset(void);                      /* drive the Amiga's RESET and HALT low */
 extern void ReleaseReset(void);                     /* let them go (high-Z) */
 extern int  ResetHeld(void);                        /* who holds them low now: 1 RESET, 2 HALT, 3 both, 0 neither */
-extern int  WaitResetReleased(uint32_t settle_ms, int (*stop)(void));   /* until the host lets both go, then settle_ms more: the ms they were held, or -1
-                                                       when stop() (NULL: ESC x3) ended the wait. No time limit: a host keeps a 68000 in reset as long as it likes */
+extern int  WaitResetReleased(uint32_t settle_ms);  /* until the host lets both go, then settle_ms more: the ms they were held. No time limit: a host
+                                                       keeps a 68000 in reset as long as it likes (the watchdog is fed) */
 #define RESET_SETTLE_MS 50                          /* after the host's RESET: Agnus needs a moment (the CIAs take writes ~200 ms later) */
 
 #endif

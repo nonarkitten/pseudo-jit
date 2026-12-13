@@ -21,7 +21,7 @@ static const char *flash_file, *eeprom_file;
 static int has_rom;
 static uint32_t rom_size;
 jmp_buf mock_reboot;
-volatile int uart_break;
+void WatchdogFeed(void) { }
 int spi_bulk_div, spi_bulk_mode, spi_bulk_err;
 static int pace = 100, cache = BFC_CACHE_L1I | BFC_CACHE_L1D | BFC_CACHE_L2 | BFC_CACHE_SLOTS | BFC_CACHE_BLOCKS, mhz = 1000;
 static uint8_t bootinfo[64] = { 'B', 'O', 'O', 'T' };
@@ -57,6 +57,7 @@ void ctl_reboot(void) { longjmp(mock_reboot, 1); }
 int ctl_pace(int p) { if (p >= 0) pace = p; return pace; }
 int ctl_clock(int m) { if (m > 1000) { int ctl_printf(const char *, ...); ctl_printf("At most 1000 MHz\n"); return -2; } if (m > 0) mhz = m; return mhz; }
 int ctl_cache(unsigned s, unsigned c) { cache = (int)((((unsigned)cache | s) & ~c) | BFC_CACHE_SLOTS | BFC_CACHE_BLOCKS); return cache; }   /* (as on the board: translation stays) */
+uint32_t ctl_log(char *dst, uint32_t max) { const char *t = "Buffee runtime (the mock board's log)\n"; uint32_t n = 0; while (t[n] && n < max) { dst[n] = t[n]; n++; } return n; }
 void ctl_board_status(void) { int ctl_printf(const char *, ...); ctl_printf("Bus       simulated (tests/amiga/mock_board.c)\n"); }
 
 /* ---- the SPI flash (bootloader/inc/flash.h) ---- */

@@ -256,6 +256,7 @@ pjit_goto_parked:                       @ (E=LE, flags parked) r0 = the target
 	str	r2, [r5, #CPU_IRQ_FLAG]
 	ldr	r2, [r5, #CPU_TAGS_BE]
 	str	r2, [r5, #CPU_TAGS_GOTO]        @ the fast path is back
+	BEAT_POLL r2, r3
 	ldrb	r1, [r5, #CPU_IRQ_LEVEL]
 	IRQ_VERIFY r1, r2, r3
 	cmp	r1, #0
@@ -988,13 +989,25 @@ fill_b_done:
 	ands	r3, r3, #0xFF
 	addeq	r2, r2, #2                      @ the .W form's extension word
 	b	fill_adv
-fill_bcc_far:                           @ r1 = the target, in another line: link to it, or the router
+fill_bcc_far:                           @ r1 = the target, in another line; r4 = this instruction's own address: link to it, or the router
+	.if	PJIT_TIER_ON
+	cmp	r1, r4
+	bhi	1f
+	ldr	r3, [r5, #S_OP]
+	ubfx	r3, r3, #8, #4
+	sub	r3, r3, #2
+	cmp	r3, #1
+	bls	fill_prefix                     @ a backward HI / LS: the router, as in the same line
+1:
+	.endif
 	bl	fill_link
 	cmp	r1, #0
 	beq	fill_prefix
 	mov	r4, r1
-	mov	r3, #1
-	b	fill_b_host
+	ldr	r3, [r5, #S_LKT]                @ the guest target
+	sub	r3, r3, r2
+	add	r3, r3, #2                      @ target - this instruction's address: a backward branch (<= 0) goes through the loop core like one in the same line,
+	b	fill_b_host                     @ which polls and counts it (a loop that only crossed lines by links would never reach a poll)
 fill_dbf:
 	@ ---- DBF Dn,<same line> (the DBRA loop), seven words, inline: load Dn's low word, decrement and store it, take the 0/1 "counter was
 	@ zero" from the sign of the decremented value, then `add pc` over the final `b target` when done: no flags touched, no call.
@@ -1414,7 +1427,7 @@ fill_inline:                            @ a one-word body: copy it, relocated
 	orr	r3, r3, #0x0B000000             @ B -> BL: the trampoline reads its return PC from LR
 	str	r3, [r0], #4
 	b	fill_adv
-@ pjit_place.<field> += 1 (the counts of the ESC report's SLOTS line)
+@ pjit_place.<field> += 1 (the counts of the exit report's SLOTS line)
 	.macro	PL_COUNT field, t1, t2
 	movw	\t1, #:lower16:pjit_place
 	movt	\t1, #:upper16:pjit_place

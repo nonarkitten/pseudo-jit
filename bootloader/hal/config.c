@@ -90,38 +90,68 @@ static uint16_t config_crc(const config_t *c) {
     return crc16_ccitt(6 + (const uint8_t*)c, sizeof(config_t) - 8, 0xFFFF);
 }
 
-int SaveConfigEEPROM(void) {
+#define CONFIG_PREV_ADDR 0x0200u        /* the settings that were there before the ones on trial (the settings trial: docs/buffee/BOOT_STAGES.md) */
+
+/* A settings record at `base`, written in aligned chunks and read back: 0 = verified. */
+static int save_at(uint32_t base, config_t *c) {
     static config_t back;
-    uint8_t addr[2] = { 0 }, a[2];
+    uint8_t addr[2] = { (uint8_t)(base >> 8), (uint8_t)base }, a[2];
     uint32_t off, n;
 
-    settings.is_dirty = 0;
-    settings.crc16 = config_crc(&settings);
+    c->crc16 = config_crc(c);
     /* A page write that crosses a page boundary wraps inside the page (the part is 8 / 16 / 32 bytes per page): write aligned chunks of 8 bytes, wait out the write cycle after each. */
     for (off = 0; off < sizeof(config_t); off += 8) {
         n = sizeof(config_t) - off < 8 ? sizeof(config_t) - off : 8;
-        a[0] = (uint8_t)(off >> 8);
-        a[1] = (uint8_t)off;
-        I2C0SendCmd(EEPROM_I2C, a, 2, (const uint8_t*)&settings + off, n);
+        a[0] = (uint8_t)((base + off) >> 8);
+        a[1] = (uint8_t)(base + off);
+        I2C0SendCmd(EEPROM_I2C, a, 2, (const uint8_t*)c + off, n);
         WaitMSDMTimer(10);
     }
     I2C0ReadCmd(EEPROM_I2C, addr, 2, (uint8_t*)&back, sizeof(config_t));
-    if (memcmp(&back, &settings, sizeof(config_t))) { printf("Settings: the EEPROM did not read back what was written\n"); return -1; }
+    return memcmp(&back, c, sizeof(config_t)) ? -1 : 0;
+}
+
+/* The settings record at `base`: CFG_LOADED, CFG_BAD_CRC or CFG_BLANK (c then unchanged). */
+static int load_at(uint32_t base, config_t *c) {
+    static config_t stored;
+    uint8_t addr[2] = { (uint8_t)(base >> 8), (uint8_t)base };
+
+    I2C0ReadCmd(EEPROM_I2C, addr, 2, (uint8_t*)&stored, sizeof(config_t));
+    if (stored.ident == CONFIG_IDENT && config_crc(&stored) == stored.crc16) { *c = stored; return CFG_LOADED; }
+    return (stored.ident == CONFIG_IDENT) ? CFG_BAD_CRC : CFG_BLANK;
+}
+
+int SaveConfigEEPROM(void) {
+    settings.is_dirty = 0;
+    if (save_at(0, &settings)) { printf("Settings: the EEPROM did not read back what was written\n"); return -1; }
     info("Settings saved (CRC %04X)\n", settings.crc16);
     return 0;
 }
 
 int LoadConfigEEPROM(void) {
-    static config_t stored;
-    uint8_t addr[2] = { 0 };
     int why;
 
     if (!I2C0Probe(EEPROM_I2C)) { config_set_defaults(&settings); return CFG_NO_EEPROM; }
-    I2C0ReadCmd(EEPROM_I2C, addr, 2, (uint8_t*)&stored, sizeof(config_t));
-    if (stored.ident == CONFIG_IDENT && config_crc(&stored) == stored.crc16) { settings = stored; return CFG_LOADED; }
-    why = (stored.ident == CONFIG_IDENT) ? CFG_BAD_CRC : CFG_BLANK;
+    if ((why = load_at(0, &settings)) == CFG_LOADED) return why;
     config_set_defaults(&settings);
     return why;
+}
+
+int SaveConfigTrial(void) {
+    static config_t cur;
+
+    if (!I2C0Probe(EEPROM_I2C)) return -1;
+    if (load_at(0, &cur) == CFG_LOADED && !cur.trial_untested && save_at(CONFIG_PREV_ADDR, &cur)) return -1;  /* (settings already on trial keep the copy from before them) */
+    settings.trial_untested = 1;
+    settings.trial_tried = 0;
+    return SaveConfigEEPROM();
+}
+
+int LoadConfigPrevious(void) {
+    if (load_at(CONFIG_PREV_ADDR, &settings) != CFG_LOADED) { config_set_defaults(&settings); return -1; }
+    settings.trial_untested = 0;
+    settings.trial_tried = 0;
+    return 0;
 }
 
 int LoadBoardKind(void) {

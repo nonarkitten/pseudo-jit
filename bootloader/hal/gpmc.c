@@ -455,7 +455,7 @@ void ASNCalibrate(void) {
     do {
         if (tries) {
 #ifdef ASN_CAL_PULSE
-            AssertReset(); WaitMSDMTimer(100); ReleaseReset(); (void)WaitResetReleased(100, NULL);       /* a retry with a RESET pulse (a 68000 sees its RESET once, at power-on): for experiments only */
+            AssertReset(); WaitMSDMTimer(100); ReleaseReset(); (void)WaitResetReleased(100);       /* a retry with a RESET pulse (a 68000 sees its RESET once, at power-on): for experiments only */
 #else
             WaitMSDMTimer(20);
 #endif

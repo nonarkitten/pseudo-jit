@@ -7,6 +7,7 @@
  * Copyright (c) 2021-2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
+#include "stage.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -33,8 +34,6 @@ static const pin_muxing_t gp_supply_pin[] = {
 };
 
 static const char* const held_names[] = { "", "RESET", "HALT", "RESET and HALT" };
-
-static int Esc3(void) { UART0Ready(); return uart_break; }
 
 void InitGPIO(void) {
     CM_WKUP_GPIO0_CLKCTRL->BIT.MODULEMODE = 2;
@@ -93,15 +92,14 @@ int ResetHeld(void) {
     return (GPIO3_DATAIN & RESET_BIT ? 0 : 1) | (GPIO0_DATAIN & HALT_BIT ? 0 : 2);
 }
 
-int WaitResetReleased(uint32_t settle_ms, int (*stop)(void)) {
+int WaitResetReleased(uint32_t settle_ms) {
     double t0 = ReadDMTimerSeconds();
     int held, ms, said = 0;
 
-    if (!stop) stop = Esc3;
     while ((held = ResetHeld()) != 0) {
         ms = (int)((ReadDMTimerSeconds() - t0) * 1000.0);
-        if (!said && ms >= HELD_NOTE_MS) { printf("The host holds %s low: waiting (ESC x3: the menu)\n", held_names[held]); said = 1; }
-        if (stop()) return -1;
+        if (!said && ms >= HELD_NOTE_MS) { printf("The host holds %s low: waiting\n", held_names[held]); said = 1; }
+        WatchdogFeed();
     }
     ms = (int)((ReadDMTimerSeconds() - t0) * 1000.0);
     if (said) printf("Released after %d ms\n", ms);

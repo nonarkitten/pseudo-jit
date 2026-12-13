@@ -36,6 +36,7 @@ enum {                                  /* bfc_req_t.cmd */
     BFC_CACHE,                          /* arg[0]: BFC_CACHE_* bits to set, arg[1]: bits to clear, at once. out[0]: the bits now */
     BFC_RESIDENT,                       /* from the resident tag's init (amiga/buffee/resident.S): arg[0] = BFC_RES_*, arg[1] = the use count (seg_UC) of the entry that
                                            FindSegment(name, 0, FALSE) returns just after AddSegment, as the Shell finds it ($80000000: none); kept for BFC_STATUS */
+    BFC_LOG,                            /* the runtime's log (what the boots printed, kept through a reset of the board: dmesg) into reply, as much as fits, the newest last */
 };
 enum {                                  /* what the resident tag's init did */
     BFC_RES_NOT_RUN = 0,                /* (nothing reported since the board started) */
@@ -44,7 +45,7 @@ enum {                                  /* what the resident tag's init did */
     BFC_RES_NOT_ADDED,                  /* AddSegment refused it */
     BFC_RES_ADDED,                      /* in the Shell's resident list */
 };
-enum { BFC_IMG_PJIT = 1, BFC_IMG_ROM = 2 };
+enum { BFC_IMG_PJIT = 1, BFC_IMG_ROM = 2, BFC_IMG_RUNTIME = 3 };   /* PJIT: a bundle as built or its slot image; RUNTIME: a runtime slot image (docs/buffee/BOOT_STAGES.md) */
 enum {                                  /* BFC_CACHE bits */
     BFC_CACHE_L1I    = 1,               /* the ARM's instruction cache */
     BFC_CACHE_L1D    = 2,               /* its data cache */
@@ -58,7 +59,7 @@ enum {                                  /* bfc_req_t.result */
     BFC_E_ARGS     = -2,                /* an argument out of range */
     BFC_E_RANGE    = -3,                /* the data does not fit the staging buffer */
     BFC_E_CRC      = -4,                /* the staged image does not have the CRC given */
-    BFC_E_FORMAT   = -5,                /* not a PJIT bundle, or not a Kickstart of a size MapROM takes */
+    BFC_E_FORMAT   = -5,                /* not a PJIT bundle, not a runtime slot image for this PJIT, or not a Kickstart of a size MapROM takes */
     BFC_E_FLASH    = -6,                /* the flash did not take it (written, then read back wrong) */
     BFC_E_EEPROM   = -7,                /* the EEPROM is missing or did not read back what was written */
     BFC_E_SETTING  = -8,                /* the settings text did not parse */

@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "am335x_regs.h"
+#include "stage.h"
 
 void InitDMTimer(void) {
     CM_WKUP_TIMER1_CLKCTRL->BIT.MODULEMODE = 2;
@@ -41,6 +42,7 @@ void WaitUSDMTimer(uint32_t us) {
     uint32_t sp     = st;
     while (((sp - st) < clocks)) {
         sp = DMTIMER1_1MS_TCRR->LONG;
+        WatchdogFeed();                 /* every wait of the boot goes through here */
     }
 }
 
@@ -50,10 +52,13 @@ void WaitMSDMTimer(uint32_t us) {
     uint32_t sp     = st;
     while (((sp - st) < clocks)) {
         sp = DMTIMER1_1MS_TCRR->LONG;
+        WatchdogFeed();                 /* every wait of the boot goes through here */
     }
 }
 
 void Reset(void) {
+    uint32_t st = DMTIMER1_1MS_TCRR->LONG;
+    while (!(UART0_LSR->BYTE & 0x40) && DMTIMER1_1MS_TCRR->LONG - st < 24000u * 50) ;   /* (TEMT, at most 50 ms: what was printed before the reset gets out) */
     PRM_RSTCTRL->BIT.RST_GLOBAL_COLD_SW = 1;
 }
 

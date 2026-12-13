@@ -90,6 +90,7 @@ include mk/gen.mk
 include mk/qemu.mk
 include mk/board.mk
 include mk/amiga.mk
+include mk/miniboot.mk
 
 # ---- the usual ---------------------------------------------------------------------------------------------------------------------
 all: toolchain-check $(QEMU_ELFS)
@@ -118,8 +119,8 @@ help:
 	@echo "  golden/            golden   golden-compare"
 	@echo "  Cortex-A8 model    a8-test"
 	@echo "  BeagleBone         bbb-<test>   e.g. bbb-bbb_dhrystone -> $(BBB)/bbb_dhrystone.bin      bbb-all"
-	@echo "  Buffee payloads    buffee-<test> (ELF)   bundle-<test> (.lzt for the bootloader's menu 2 / flash slot)   e.g. bundle-boot"
-	@echo "  Buffee firmware    bootloader [BL=asn|asn_cal]               firmware = the bootloader + the standard Kickstart bundle + the JTAG installer   firmware-zip"
+	@echo "  Buffee payloads    buffee-<test> (ELF)   bundle-<test> (.lzt: run once with RN, or stored in a PJIT slot as .slot)   e.g. bundle-boot"
+	@echo "  Buffee firmware    bootloader [BL=asn|asn_cal]               firmware = the bootloader, the runtime, the standard Kickstart bundle and the installers   firmware-zip"
 	@echo "  Amiga programs     amiga (build/amiga/buffee)   amiga-test (on the golden core, a simulated board)   adf (a bootable floppy with the command and PJIT)"
 	@echo "  housekeeping       venv   toolchain-check   clean   distclean"
 	@echo

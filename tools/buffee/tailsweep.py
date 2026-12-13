@@ -17,17 +17,17 @@ Here: TIMEPARAGRANULARITY off (10 ns units, fields max 31 = 310 ns), the freeze 
 (CYCLETIME - RDACCESS, WRCYCLE - WRACCESS) swept.
 
   tailsweep.py --model                      predicted periods for the grid (no board)
-  tailsweep.py --run [--bundle B] [--out results.json] [--extra "RB5:AA,R94:90"]   needs the Buffee bootloader (build/firmware/bootloader.bin) in the flash
-                                            and the UART free (Serial.app closed); every variant restores the
+  tailsweep.py --run [--bundle B] [--out results.json] [--extra "RB5:AA,R94:90"]   needs the staged boot in the flash
+                                            (make firmware) and the UART free (Serial.app closed); every variant restores the
                                             baseline afterwards; a hung bus is recovered through the payload's
-                                            watchdog (the script waits passively 8 s for the reset, then
-                                            ESC x3).
+                                            watchdog (the script waits passively 8 s for the reset, then runs the
+                                            payload again with the RN frame).
 Each variant runs the shotgun payload's read / write / CIA test; 'rcyc' is ns per read, 'wcyc' ns per (write +
 2 read-backs). 'done=1' also ends READS on DONE (D5q) like writes:
 LUT4_0 (0xA1 / 0xA2) = X | D5q | WRrel = 0xFFFA instead of 0xBBBA."""
 
 import sys, time, json, argparse, itertools, re
-from uart import add_port_argument, default_port, open_port, xmodem_send
+from uart import add_port_argument, default_port, open_port, run_bundle
 
 CLK = 140.97  # ns per CLK7 (7.0937 MHz)
 U = 10.0  # ns per GPMC_FCLK cycle
@@ -222,28 +222,10 @@ if a.model or not a.run:
 s = open_port(a.port, timeout=0.05)
 
 
-def to_menu(limit=120):
-    buf = ""
-    t = time.time()
-    while time.time() - t < limit and "Ready" not in buf:
-        s.write(b"\x1b\x1b\x1b")
-        buf += s.read(2000).decode("latin1")
-        time.sleep(0.05)
-    if "Ready" not in buf:
-        raise SystemExit("no menu")
-    time.sleep(1.2)
-    s.read(20000)
-
-
 def load():
-    to_menu()
-    s.write(b"2\r")  # menu 2: run a bundle sent over XMODEM
-    time.sleep(0.5)
-    s.read(20000)
-    data = open(a.bundle, "rb").read()
-
-    if not xmodem_send(s, data):
-        raise SystemExit("xmodem failed")
+    """The payload, run once from RAM (the RN frame: the board has booted the flash's PJIT, or is booting it)."""
+    if not run_bundle(s, open(a.bundle, "rb").read()):
+        raise SystemExit("the payload did not go over (is the board up? `frame.py ST` says)")
     s.timeout = 0.2
     out = ""
     t = time.time()
@@ -257,7 +239,7 @@ def load():
 def recover():
     t = time.time()
     while time.time() - t < 8:
-        # the watchdog resets the SoC within 4 s; stay silent through the bootloader's 30 ms erase window
+        # the payload's watchdog resets the SoC within 4 s; the board then boots the flash's PJIT
         s.read(2000)
     load()
 

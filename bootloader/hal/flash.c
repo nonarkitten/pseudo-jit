@@ -10,6 +10,7 @@
  *     https://gitlab.forge.hefr.ch/embsys/libbbb
  */
 
+#include "stage.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -129,6 +130,7 @@ void WaitSPI(void) {
         TransferSPI( spi_xfer, 2 );
         if(spi_xfer[1] & 1) {
             int i=10000;
+            WatchdogFeed();                 /* every erase and page program waits here: a slot's worth takes seconds */
             while(i--) asm("    nop");
         } else {
             break;

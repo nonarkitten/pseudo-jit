@@ -6,12 +6,12 @@ Chain: ASn falls -> ARM (DFF4, OUT11 clock) -> pipe delay (OUT28 clock, tap 0x9C
 LUT5 (OUT23 = its IN0) -> DFF5 (OUT14 clock) -> DFF7 (OUT20 clock) = DONE -> WAIT0.
 Clock choices: 15 = CLK7En (inverted CLK7E, one rising edge per CLK7), 1 = the raw CLK7E pin, 40 = MF1 as
 XOR(CLK7En, CLK7E): a short pulse on both edges.
-A hung bus resets the SoC (watchdog in the payload): the script gets back to the menu with ESC x3, reloads the
-payload and carries on; combinations that contain a hung one are skipped.
+A hung bus resets the SoC (watchdog in the payload): the board boots the flash's PJIT, the script runs the payload
+again (the RN frame) and carries on; combinations that contain a hung one are skipped.
 """
 
 import time, json, argparse, itertools
-from uart import add_port_argument, default_port, open_port, xmodem_send
+from uart import add_port_argument, default_port, open_port, run_bundle
 
 ap = argparse.ArgumentParser()
 add_port_argument(ap)
@@ -55,28 +55,10 @@ def readall(t=0.3):
     return out.decode("latin1")
 
 
-def to_menu(limit=120):
-    buf = ""
-    t = time.time()
-    while time.time() - t < limit and "Ready" not in buf:
-        s.write(b"\x1b\x1b\x1b")
-        buf += s.read(2000).decode("latin1")
-        time.sleep(0.05)
-    if "Ready" not in buf:
-        raise SystemExit("no menu")
-    time.sleep(1.2)
-    s.read(20000)
-
-
 def load():
-    to_menu()
-    s.write(b"2\r")  # menu 2: run a bundle sent over XMODEM
-    time.sleep(0.5)
-    s.read(20000)
-    data = open(a.bundle, "rb").read()
-
-    if not xmodem_send(s, data):
-        raise SystemExit("xmodem failed")
+    """The payload, run once from RAM (the RN frame: the board has booted the flash's PJIT, or is booting it)."""
+    if not run_bundle(s, open(a.bundle, "rb").read()):
+        raise SystemExit("the payload did not go over (is the board up? `frame.py ST` says)")
     s.timeout = 0.2
     out = ""
     t = time.time()

@@ -30,9 +30,12 @@ static const char usage[] =                                   /* lines under 60 
     "With no options it shows the board and its settings;\n"
     "buffee ? shows the template, HELP this text.\n"
     "  PJIT=<file>          store a PJIT bundle *\n"
+    "  RUNTIME=<file>       store a runtime (runtime.slot) *\n"
     "  ROM=<file>           store a Kickstart for MapROM *\n"
     "  COPYROM              store this Amiga's Kickstart *\n"
-    "  VERIFY               compare PJIT= or ROM= with the flash\n"
+    "  VERIFY               compare PJIT=, RUNTIME= or ROM=\n"
+    "                       with the flash\n"
+    "  LOG                  what the board's boots printed\n"
     "  MAPROM=OFF|FLASH|COPY  MapROM's source *\n"
     "  MAPROMADDR=<hex>     MapROM's address *\n"
     "  MAPROMSIZE=<KB>      MapROM's size *\n"
@@ -152,7 +155,7 @@ static int image(int what, const char *file, int verify, int *changed)
     uint32_t len, crc;
 
     puts_(file); puts_(verify ? ": comparing\n" : ": sending\n");
-    if (!send_file(file, &len, &crc, !verify)) return RC_ERROR;
+    if (!send_file(file, &len, &crc, 1)) return RC_ERROR;           /* (VERIFY too: the board looks inside a slot image) */
     if (verify) {
         if (ask(BFC_VERIFY, (uint32_t)what, len, crc, 0, 0, 1) != BFC_OK) return RC_ERROR;
         return req.out[0] ? RC_OK : RC_WARN;
@@ -166,9 +169,9 @@ static int image(int what, const char *file, int verify, int *changed)
 /* One template for both ways of reading the arguments: each keyword takes a value (/K: KEY=value or KEY value, the value maybe in quotes; /N: a number) or is a
    switch (/S). The array holds, by keyword, 0 when it was not given, else a pointer to the value (a string, or the LONG of a /N) or, for a switch, -1. */
 static const char template_[] = "PJIT/K,ROM/K,COPYROM/S,VERIFY/S,MAPROM/K,MAPROMADDR/K,MAPROMSIZE/K,FASTRAM/K,BUSCLOCK/K,SELFTEST/K,REPORT/K,VOLTAGE/K,"
-                                "PACE/K/N,CLOCK/K/N,L1/K,L2/K,SAVE/S,NOREBOOT/S,STATUS/S,HELP/S";
+                                "PACE/K/N,CLOCK/K/N,L1/K,L2/K,SAVE/S,NOREBOOT/S,STATUS/S,HELP/S,RUNTIME/K,LOG/S";
 enum { A_PJIT, A_ROM, A_COPYROM, A_VERIFY, A_MAPROM, A_MAPROMADDR, A_MAPROMSIZE, A_FASTRAM, A_BUSCLOCK, A_SELFTEST, A_REPORT, A_VOLTAGE,
-       A_PACE, A_CLOCK, A_L1, A_L2, A_SAVE, A_NOREBOOT, A_STATUS, A_HELP, A_COUNT };
+       A_PACE, A_CLOCK, A_L1, A_L2, A_SAVE, A_NOREBOOT, A_STATUS, A_HELP, A_RUNTIME, A_LOG, A_COUNT };
 
 static int dec(const char *s, uint32_t *v) { uint32_t x = 0; int d = 0; for (; *s >= '0' && *s <= '9'; s++, d++) x = x * 10 + (uint32_t)(*s - '0'); *v = x; return d > 0 && !*s; }
 static int onoff(const char *s) { return s && same(s, "ON") ? 1 : s && same(s, "OFF") ? 0 : -1; }
@@ -269,8 +272,11 @@ int amiga_main(uint32_t len, const char *args)
     if (!reply) { puts_("Out of memory\n"); rc = RC_FAIL; goto done; }
 
     if (!any || a[A_STATUS]) { ask(BFC_STATUS, 0, 0, 0, 0, 0, 1); show_resident(req.out[0], req.out[1]); }
+    if (a[A_LOG] && ask(BFC_LOG, 0, 0, 0, 0, 0, 1) != BFC_OK) rc = RC_ERROR;
     /* the images first: a file that cannot be read or is refused leaves the settings as they were */
     if (a[A_PJIT] && (k = image(BFC_IMG_PJIT, (const char *)a[A_PJIT], a[A_VERIFY] != 0, &changed)) > rc) rc = k;
+    if (rc >= RC_ERROR) goto done;
+    if (a[A_RUNTIME] && (k = image(BFC_IMG_RUNTIME, (const char *)a[A_RUNTIME], a[A_VERIFY] != 0, &changed)) > rc) rc = k;
     if (rc >= RC_ERROR) goto done;
     if (a[A_ROM] && (k = image(BFC_IMG_ROM, (const char *)a[A_ROM], a[A_VERIFY] != 0, &changed)) > rc) rc = k;
     if (rc >= RC_ERROR) goto done;
