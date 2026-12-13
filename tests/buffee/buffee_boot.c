@@ -240,7 +240,7 @@ int main(void)
         uint8_t *bp = romp + (hit - 0xF80000); int ki = hit == 0xF8293E ? 0 : hit == 0xFBD3F6 ? 1 : 2; bp[0] = saved[ki] >> 8; bp[1] = saved[ki]; CP15DCacheCleanFlushBuff((uint32_t)bp, 2); pjit_cache_flush(); pc = hit;
     }
     if (r == PJIT_VEC_HALT) {                       /* a double fault: a bus or address error whose handler address is odd. A 68000 halts until the Amiga is reset, and so does this */
-        printf("HALT at $%06X: a double fault (the %s error's handler is at $%08X, an odd address); waiting for the Amiga's reset (or BUF![EX])\n",
+        printf("HALT at $%06X: a double fault (the %s error's handler is at $%08X, an odd address); waiting for the Amiga's reset (or the EX frame)\n",
                (unsigned)((uint32_t)cpu->pc - 2), cpu->r1 == 2 ? "bus" : "address", (unsigned)cpu->r0);
         printf("exceptions delivered (vector@PC, last 16):"); for (int j = 16; j >= 1; j--) { uint32_t e = ((pjit_dlog_pos / 8 - j) & 31) * 2; printf(" %u@%08X", (unsigned)pjit_dlog[e], (unsigned)pjit_dlog[e + 1]); } printf("\n");
         for (int i = 0; i < 8; i++) printf(" D%d=%08X", i, pjit_get_dn(i));
