@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Watches a running PJIT through the J-Link alone (no UART) for a long soak:
   jtag_watch.py out_prefix [--elf build/fw/bbb/buffee_boot.elf] [--every 5] [--hours 16] [--cycle 0] [--interface interface/jlink.cfg] [--speed 150]
-Every --every minutes the ARM is halted for as long as it takes to read PJIT's own counters (through the core, so through its caches), then resumed; <out>.log
+Every --every minutes the ARM is halted for as long as it takes to read PJIT's own counters (through the core, so through its caches), then resumed (the
+staged boot's watchdog, which counts on through a halt, is stopped first: this soak goes without it); <out>.log
 gets a line each time, <out>.events what changed:
 * the exceptions delivered must grow (else the guest is stuck: a flag); a count lower than before is a new boot: one with the target lost in between is a power cycle
   or a reset of this script's, one without is a reset of the Amiga's (Ctrl-A-A, or exec's reboot after a Guru): a flag;
@@ -9,8 +10,8 @@ gets a line each time, <out>.events what changed:
 * the exceptions that are not interrupts (pjit_xlog: vector @ guest PC after the instruction) are listed as they come; anything but the 68010 probe (4@F80C3A)
   and the line-F probes from RAM (vector B below $F80000: SetPatch, SysInfo) is a flag, and for one in chip RAM the words around its PC go into <out>.dumps,
   read from the bus before the ARM resumes. A change of the dead-end alert exec keeps at $100 (a Guru, then a reboot) is a flag.
---cycle n resets the board through the J-Link's nSRST (tools/buffee/reset.sh) every n minutes; the bootloader pulls the Amiga's RESET as it starts, so the Amiga
-warm-starts as after Ctrl-A-A (chip RAM and $100 kept). The board found in the bootloader (its menu, or a boot that did not reach PJIT) is a flag. When the target goes away (the Amiga switched off), OpenOCD is restarted every 10 s until the board answers, and the next read must show a fresh boot that runs.
+--cycle n resets the board through the J-Link's nSRST (tools/buffee/reset.sh) every n minutes; the runtime pulls the Amiga's RESET as it starts, so the Amiga
+warm-starts as after Ctrl-A-A (chip RAM and $100 kept). The board found in the bootloader or the runtime (a boot that did not reach PJIT) is a flag. When the target goes away (the Amiga switched off), OpenOCD is restarted every 10 s until the board answers, and the next read must show a fresh boot that runs.
 OpenOCD is started without a reset configuration, so connecting never resets the board. The ELF must be the image the board runs: its symbols give the
 counters' addresses. Nothing is written to the board's memory."""
 
@@ -106,6 +107,7 @@ def sample(o):
     """Halt, read the counters, resume: -> (dict, milliseconds halted)."""
     t = time.time()
     o.cmd("halt 2000")
+    o.cmd("catch disable_watchdog")                     # (after every boot the bootloader starts it again)
     if o.cmd("am335x.cpu curstate").strip() != "halted":
         raise IOError("the ARM does not halt")
     try:
@@ -117,7 +119,7 @@ def sample(o):
         except IOError:
             pc = int(o.cmd("reg pc").split(":")[-1].split()[0], 0)
             if 0x402F0000 <= pc < 0x40310000:
-                raise InBootloader(pc)                    # the bootloader runs from the on-chip RAM: PJIT's addresses are not mapped
+                raise InBootloader(pc)                    # the bootloader and the runtime run from the on-chip RAM: PJIT's addresses are not mapped
             raise
     finally:
         o.cmd("resume")
@@ -218,7 +220,7 @@ try:
             v, ms = sample(o)
         except InBootloader as e:
             n_flags += 1
-            event("FLAG the board is in the bootloader (PC %08X), not running PJIT" % e.args[0])
+            event("FLAG the board is in the bootloader or the runtime (PC %08X), not running PJIT" % e.args[0])
             last = last or {}
             last["lost"] = True
             time.sleep(a.every * 60)

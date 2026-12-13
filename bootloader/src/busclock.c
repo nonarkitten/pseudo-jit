@@ -5,6 +5,7 @@
  * Copyright (c) 2020-2026 Renee Cousins, the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
+#include "stage.h"
 #include <string.h>
 #include "main.h"
 #include "busclock.h"
@@ -78,17 +79,17 @@ int HostIsAmiga(void) {
 /* A host may start its clock late, and not cleanly: a MiniMig's CPU clock comes from its FPGA, which its controller loads from the SD card a second or two after
    power-on, and it can stop again for a moment while the controller sets the FPGA up. The PRU starts its windows at the first edge and stalls inside a window when
    the edges stop, so a clock that has just come is measured over all eight windows and taken only when it is in range and steady (spread under 2000 ppm); otherwise
-   the PRU starts its measurement again. All of it within CLOCK_WAIT_S of the first look; stop() (ESC) gives up. 0: no usable clock. */
+   the PRU starts its measurement again. All of it within CLOCK_WAIT_S of the first look. 0: no usable clock. */
 #define CLOCK_WAIT_S  10.0
 #define STEADY_PPM    2000
 
-static double SteadyBusClockKHz(int (*stop)(void), double t0) {
+static double SteadyBusClockKHz(double t0) {
     double kHz;
     int spread, tries = 0;
 
     for (;;) {
         while (smem[6] == 0) {
-            if (stop()) return 0.0;
+            WatchdogFeed();
             if (ReadDMTimerSeconds() - t0 > CLOCK_WAIT_S) { printf("No steady bus clock after %d s\n", (int)CLOCK_WAIT_S); return 0.0; }
         }
         kHz = PRUClockKHz(PRU_WINDOWS);
@@ -108,7 +109,7 @@ static double SteadyBusClockKHz(int (*stop)(void), double t0) {
 /* With a stored host the 5 ms look decides: within 0.5% of the stored clock it is the same host and the stored value stays (no EEPROM write). Anything else (no host
    yet, a different clock, a full self-test, a clock that came late) takes the 40 ms measurement. The EEPROM keeps whole kHz, too coarse for the pace governor (one kHz is
    141 ppm at 7 MHz): the clock returned is the 40 ms measurement whenever it is there and agrees, the stored value otherwise. */
-double BusClockMHz(int full, int (*stop)(void)) {
+double BusClockMHz(int full) {
     double kHz, now5, t0 = ReadDMTimerSeconds();
 
     if (!settings.post_checkclk) {
@@ -117,8 +118,8 @@ double BusClockMHz(int full, int (*stop)(void)) {
     } else {
         while (smem[6] == 0 && ReadDMTimerSeconds() - t0 < 0.1) ;
         if (smem[6] == 0) {
-            printf("No bus clock from the host yet: waiting up to %d s (ESC: the menu)\n", (int)CLOCK_WAIT_S);
-            kHz = SteadyBusClockKHz(stop, t0);
+            printf("No bus clock from the host yet: waiting up to %d s\n", (int)CLOCK_WAIT_S);
+            kHz = SteadyBusClockKHz(t0);
             if (kHz == 0.0) return 0.0;
             info("Bus clock measured at %0.3f MHz (spread %d ppm)\n", kHz * 0.001, PRUClockSpreadPPM());
         } else if (now5 = PRUClockKHz(1), !full && settings.host_type && now5 > settings.kHz * 0.995 && now5 < settings.kHz * 1.005) {

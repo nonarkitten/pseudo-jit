@@ -31,3 +31,23 @@
 99:
 	.endif
 	.endm
+
+@ BEAT_POLL ta, tb -- the heartbeat (docs/buffee/BOOT_STAGES.md), at the routers' polls, which a set latch sends the guest to: a beat the platform's timer posted
+@ (pjit_beat) is taken, counted (pjit_beats) and fed to the watchdog through the register the platform named (pjit_beat_wtgr, 0: none; any new value reloads it).
+@ Nothing on the paths the latch does not send through. E=LE; clobbers ta, tb and the flags.
+	.macro	BEAT_POLL ta, tb
+	movw	\ta, #:lower16:pjit_beat
+	movt	\ta, #:upper16:pjit_beat
+	ldr	\tb, [\ta]
+	cmp	\tb, #0
+	beq	97f
+	mov	\tb, #0
+	str	\tb, [\ta]
+	ldr	\tb, [\ta, #4]                  @ pjit_beats
+	add	\tb, \tb, #1
+	str	\tb, [\ta, #4]
+	ldr	\ta, [\ta, #8]                  @ pjit_beat_wtgr
+	cmp	\ta, #0
+	strne	\tb, [\ta]
+97:
+	.endm

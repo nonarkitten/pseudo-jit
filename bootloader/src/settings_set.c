@@ -1,6 +1,6 @@
 /*
- * settings_set.c -- the settings (config.h) changed from text: one value as typed on the settings page, or "item=value" pairs. The menu (settings.c), the request page
- * (request.c) and the PJIT payload (platform/buffee/control.c) all go through here, so a value means the same wherever it is typed.
+ * settings_set.c -- the settings (config.h) changed from text: one numbered item's value, or "item=value" pairs. The request page (request.c) and the PJIT
+ * payload (platform/buffee/control.c) both go through here, so a value means the same wherever it is typed.
  *
  * Copyright (c) 2020-2026 Renee Cousins, the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "config.h"
-#include "console.h"
+#include "settings_set.h"
 
 #define MAX_REGIONS   4
 

@@ -25,18 +25,19 @@ $(AMIGA)/buffee: $(AMIGA)/o/buffee.o $(AMIGA_LIB) amiga/amiga.ld tools/amiga/elf
 	python3 tools/amiga/elf2hunk.py --no-relocs $@.elf $@
 
 # the host test: the golden core, a simulated board, and the payload's control.c with the bootloader's own flash, EEPROM and settings code
-AMIGA_HOST_BL  = bootloader/src/store.c bootloader/hal/config.c bootloader/src/settings_set.c
+AMIGA_HOST_BL  = bootloader/src/store.c bootloader/hal/config.c bootloader/src/settings_set.c miniboot/slot.c
 AMIGA_HOST_SRC = tests/amiga/amiga_host.c tests/amiga/mock_board.c platform/buffee/control.c golden/mcl68k.c $(AMIGA_HOST_BL)
 $(AMIGA)/host/amiga_host: $(AMIGA_HOST_SRC) platform/buffee/control.h platform/buffee/bootloader_shim.h bootloader/src/store.h bootloader/inc/config.h
 	@mkdir -p $(AMIGA)/host
-	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -include platform/buffee/bootloader_shim.h -c bootloader/src/store.c -o $(AMIGA)/host/store.o
-	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -include platform/buffee/bootloader_shim.h -c bootloader/hal/config.c -o $(AMIGA)/host/config.o
-	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -include platform/buffee/bootloader_shim.h -c bootloader/src/settings_set.c -o $(AMIGA)/host/settings_set.o
-	cc -O1 -g -Wall -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -c platform/buffee/control.c -o $(AMIGA)/host/control.o
-	cc -O1 -g -Wall -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -c tests/amiga/mock_board.c -o $(AMIGA)/host/mock_board.o
+	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -Iminiboot -include platform/buffee/bootloader_shim.h -c bootloader/src/store.c -o $(AMIGA)/host/store.o
+	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -Iminiboot -include platform/buffee/bootloader_shim.h -c bootloader/hal/config.c -o $(AMIGA)/host/config.o
+	cc -O1 -g -w -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -Iminiboot -include platform/buffee/bootloader_shim.h -c bootloader/src/settings_set.c -o $(AMIGA)/host/settings_set.o
+	cc -O1 -g -Wall -Iminiboot -c miniboot/slot.c -o $(AMIGA)/host/slot.o
+	cc -O1 -g -Wall -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -Iminiboot -c platform/buffee/control.c -o $(AMIGA)/host/control.o
+	cc -O1 -g -Wall -Iplatform/buffee -Ibootloader/inc -Ibootloader/src -Iminiboot -c tests/amiga/mock_board.c -o $(AMIGA)/host/mock_board.o
 	cc -O1 -g -Wall -Igolden -Iplatform -Iplatform/buffee -include golden/shim.h -c tests/amiga/amiga_host.c -o $(AMIGA)/host/amiga_host.o
 	cc -O1 -g -w -Igolden -Iplatform -include golden/shim.h -c golden/mcl68k.c -o $(AMIGA)/host/mcl68k.o
-	cc $(addprefix $(AMIGA)/host/,store.o config.o settings_set.o control.o mock_board.o amiga_host.o mcl68k.o) -o $@
+	cc $(addprefix $(AMIGA)/host/,store.o config.o settings_set.o slot.o control.o mock_board.o amiga_host.o mcl68k.o) -o $@
 
 # the resident command (Kickstart 3.0 and later): a RomTag with the program, linked at $F01000, which the payload copies into the MapROM megabyte (platform/buffee/buffee_cmd.h)
 $(AMIGA)/buffee.bin: $(AMIGA)/buffee

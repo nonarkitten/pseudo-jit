@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Unattended stall hunt: resets Buffee through the J-Link, loads a payload bundle over the UART (RAM only,
+"""Unattended stall hunt: resets Buffee through the J-Link, runs a payload bundle sent over the UART once from RAM (the RN frame;
 nothing is written to the flash), watches the video capture of the Amiga's screen for the
-picture freezing, and when it does sends ESC x3 and saves the payload's report. A timeline of screen activity
+picture freezing, and when it does sends the EX frame and saves the payload's report. A timeline of screen activity
 (mean frame difference, 4 fps) is written too.
   stallwatch.py bundle.lzt out_prefix [--minutes 20] [--arm 150] [--still 3.0] [--video 0] [--port
   /dev/cu.usbserial-XXXX]
 Files: <out>.timeline.csv (t, diff), <out>.serial.txt (everything the board printed), <out>.report.txt (the
-ESC x3 report), <out>.last.png-less: frames are not saved.
+EX report), <out>.last.png-less: frames are not saved.
 """
 
 import sys, os, time, subprocess, threading, argparse, collections
-from uart import add_port_argument, default_port, open_port, xmodem_send
+from uart import add_port_argument, default_port, open_port, run_bundle, wait_for
 
 ap = argparse.ArgumentParser()
 ap.add_argument("bundle")
@@ -48,22 +48,10 @@ def pump(sec):
 
 print("reset ...", flush=True)
 subprocess.run(["sh", os.path.join(repo, "tools/buffee/reset.sh")], capture_output=True, timeout=30)
-buf = b""
-t0 = time.time()
-while time.time() - t0 < 90 and b"Ready" not in buf:
-    s.write(b"\x1b\x1b\x1b")
-    buf += pump(0.4)
-if b"Ready" not in buf:
-    sys.exit("no bootloader menu")
-time.sleep(1.5)
-s.read(20000)
-s.write(b"2\r")  # menu 2: run a bundle sent over XMODEM
-time.sleep(0.5)
-s.read(20000)
+if wait_for(s, r"Starting PJIT", 90, lambda d: (serlog.write(d.encode("latin1")), serlog.flush())) is None:
+    sys.exit("the board did not boot PJIT from the flash")
 data = open(a.bundle, "rb").read()
-
-
-ok = xmodem_send(s, data)
+ok = run_bundle(s, data, echo=lambda d: (serlog.write(d.encode("latin1")), serlog.flush()))
 print("xmodem", "sent" if ok else "FAILED", flush=True)
 if not ok:
     sys.exit(1)
@@ -133,7 +121,7 @@ try:
         if now - t_start > a.arm and len(changes) > 25 and now - last_change > a.still:
             freeze = now - t_start
             print(
-                "FREEZE at t=%.1f s (still for %.1f s): sending ESC x3" % (freeze, now - last_change),
+                "FREEZE at t=%.1f s (still for %.1f s): asking for the exit report (EX)" % (freeze, now - last_change),
                 flush=True,
             )
             break
@@ -142,12 +130,12 @@ finally:
     tl.flush()
 if freeze is None:
     print("no freeze in %.0f min: asking for the report anyway" % a.minutes, flush=True)
-s.write(b"\x1b\x1b\x1b")
-rep = pump(14)
+s.write(b"BUF![EX]")
+rep = pump(20)
 ff.terminate()
 open(a.out + ".report.txt", "wb").write(rep)
 print(
     "report: %d bytes (%s)"
-    % (len(rep), "got the menu" if b"Ready" in rep else "NO MENU: the payload did not react to ESC x3"),
+    % (len(rep), "the board reset after it" if b"Buffee boot " in rep else "NO RESET: the payload did not react to EX"),
     flush=True,
 )

@@ -25,12 +25,12 @@ CC := $(Q)$(CROSS)gcc
 OUT     := $(OUTDIR)/$(BUILD)
 OBJDIR  := $(OUT)/obj
 ELF     := $(OUT)/bootloader.elf
-SOURCES := $(foreach dir,$(SRCDIRS),$(wildcard $(dir)/*.c) $(wildcard $(dir)/*.s))
+SOURCES := $(foreach dir,$(SRCDIRS),$(wildcard $(dir)/*.c) $(wildcard $(dir)/*.s)) ../miniboot/slot.c ../miniboot/frame.c     # the slot header and choice, the frame parser: the staged boot's
 OBJECTS := $(sort $(addprefix $(OBJDIR)/,$(addsuffix .o,$(basename $(notdir $(SOURCES))))))
-VPATH   := $(SRCDIRS)
+VPATH   := $(SRCDIRS) ../miniboot
 
 LDFLAGS := -static -ffreestanding -T linker.lds -Wl,--gc-sections -Wl,--Map=$(ELF:.elf=.map)
-INCLUDES := -isystem ./shim -I./inc $(addprefix -I./,$(SRCDIRS)) -I./greenpak
+INCLUDES := -isystem ./shim -I./inc $(addprefix -I./,$(SRCDIRS)) -I./greenpak -I../miniboot
 
 .PHONY: all clean
 all: $(ELF)

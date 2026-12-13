@@ -10,6 +10,7 @@ its source file starts with a comment that says what it checks. Build output goe
 | [`bbb/`](bbb) | a BeagleBone Black (Cortex-A8, 1 GHz) | `make bbb-<name>`, `tools/bbb/run.py` | cycle counts, mispredicts, latency: the performance lab |
 | [`buffee/`](buffee) | a Buffee in an Amiga | `make bundle-<name>`, `tools/buffee/run_local.py` | the bus, the chipset, Kickstart: the board's tests |
 | [`amiga/`](amiga) | the host (the golden 68000 core) | `make amiga-test` | the `buffee` command against PJIT's control page on a simulated board; the floppy writer |
+| [`miniboot/`](miniboot) | the host; a Buffee | `make miniboot-test`, `make miniboot-stub` | the staged boot's slot choice, frame parser and window layout; a stand-in runtime for trying the bootloader on a board |
 | `include/`, `data/`, `kcmp/` | — | — | shared headers; checked-in generated data (`tools/data/`); C kernels compiled for the 68000 |
 | `run.sh`, `run_a8.sh` | — | called by `make` | run the built QEMU tests in parallel and print a report |
 
@@ -22,7 +23,7 @@ adding its name to `TEST_NAMES` in [`mk/qemu.mk`](../mk/qemu.mk)** — that list
 Naming: `smoke_<what>.c`. A pair `smoke_x_interp.c` / `smoke_x_dr.c` runs the same body through the interpreter alone and
 through the cache (`_dr`; the `_dr` file is three lines that define `PJIT_TEST_DR` and include the other). The kinds:
 
-* **single instructions and addressing modes** — `smoke_*_exec` (ALU, BCD, BTST, branches, calls, multiply/divide, MOVEP, supervisor mode, user traps, extension words, `smoke_ea_alu_*`, `smoke_xmodes_*`, `smoke_index*`, `smoke_alias_*`, `smoke_movem_*`), `smoke_div`, `smoke_exception_*`, `smoke_control_*`, `smoke_irq_*`;
+* **single instructions and addressing modes** — `smoke_*_exec` (ALU, BCD, BTST, branches, calls, multiply/divide, MOVEP, supervisor mode, user traps, extension words, `smoke_ea_alu_*`, `smoke_xmodes_*`, `smoke_index*`, `smoke_alias_*`, `smoke_movem_*`), `smoke_div`, `smoke_exception_*`, `smoke_control_*`, `smoke_irq_*` (interrupts into loops, a loop linked across a 512-byte line among them);
 * **the generated tables** — `smoke_tables`, `smoke_ot`, `smoke_ext_audit*`;
 * **the caches** — `smoke_links`, `smoke_rts`, `smoke_gcall`, `smoke_pred`, `smoke_defer`, `smoke_fuse`, `smoke_bsrb`, `smoke_loops`, `smoke_bcache`, `smoke_blkfast_empty`, `smoke_evict_stress`, `smoke_fill_spill`, `smoke_fill_pad`, `smoke_lzt`, `smoke_x_lines`;
 * **whole programs** — `smoke_tinybasic` (a BASIC interpreter, `test_progs/tinybasic.c`, runs a program), `smoke_kernels` (C kernels), and, when their data is present, `smoke_kcmp` (the same C compiled for the 68000 and run natively on the ARM, compared), `smoke_corpus`, `smoke_doynax`;
@@ -60,7 +61,7 @@ Timings move 5–10% with code alignment, so `tools/bbb/scan.sh` runs a build ov
 
 ## tests/buffee — on the board
 
-Payloads for the bootloader (`make bundle-<name>`, then `tools/buffee/run_local.py <bundle>`). They need an Amiga
+Payloads run once from RAM through the runtime (`make bundle-<name>`, then `tools/buffee/run_local.py <bundle>`: the RN frame). They need an Amiga
 with the board in it; most print one summary line and a `PASS`/`FAIL`.
 
 | test | checks |
@@ -88,3 +89,12 @@ The Amiga programs of [`amiga/`](../amiga), checked on the Mac. `amiga_host.c` r
 and dos.library calls it makes simulated, and serves the control page at `$F7F000` with the payload's own `platform/buffee/control.c` and the bootloader's store, EEPROM and
 settings code over a simulated flash and EEPROM (`mock_board.c`). `test_buffee.py` runs the `buffee` command once per command line and checks what it printed, its return
 code and what the flash and EEPROM hold afterwards; `test_adf.py` reads back a floppy written by `tools/amiga/adf.py` block by block.
+
+## tests/miniboot — `make miniboot-test`
+
+The plain-C parts of the staged boot's bootloader ([`miniboot/`](../miniboot), [BOOT_STAGES.md](../docs/buffee/BOOT_STAGES.md)) on the Mac. `miniboot_host.c`
+checks the slot choice over every combination of two slots' validity and state bytes and over runs of boots, and the UART service's frame parser on frames
+among other bytes and on a megabyte of random bytes, and the platform window's layout and page table. `rt_stub.c` is a stand-in runtime (`make
+miniboot-stub` writes it as a runtime slot image) for trying the bootloader on a board: it turns the MMU on with only its own megabyte and the window mapped,
+so the bootloader's service runs through the window or faults, then echoes what the service hands on and takes a timer interrupt through the bootloader's IRQ
+entry.

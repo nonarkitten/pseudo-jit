@@ -26,9 +26,10 @@
 #endif
 int MMUEnabled = 0;
 
-__attribute__ ((used, aligned (MMU_PAGETABLE_ALIGN_SIZE)))
-/* the top 16 KB of the SRAM (linker.lds, section .mmu): the table needs a 16 KB alignment, and anywhere else it wastes up to 12 KB when the image grows past a boundary */
-static volatile uint32_t mmu_table[MMU_PAGETABLE_NUM_ENTRY] __attribute__((section(".mmu_table"), aligned(16384)));
+/* the last 16 KB of the DDR (InitMMU runs after InitDDR): the on-chip RAM above the runtime is the staged boot's bootloader's, and PJIT neither maps nor uses
+   this megabyte of the DDR (its virtual address is the platform window's) */
+#define MMU_TABLE_PA 0x9FFFC000u
+static volatile uint32_t* const mmu_table = (volatile uint32_t*)MMU_TABLE_PA;
 
 /* CP15 c1, the system control register: bit 0 turns the MMU on; bit 23 (XP) selects the ARMv6 page-table format, which is the only one an ARMv7 has */
 #define SCTLR_M  (1u << 0)
@@ -53,16 +54,17 @@ static void mmu_start(uint32_t table) {
 }
 
 void InitMMU(void) {
-    for (int i = 0; i < MMU_PAGETABLE_NUM_ENTRY; i++) mmu_table[i] = 0;      /* the section is not cleared at startup (NOLOAD at the top of the SRAM): unmapped = fault */
+    for (int i = 0; i < MMU_PAGETABLE_NUM_ENTRY; i++) mmu_table[i] = 0;      /* unmapped = fault */
     // 0x000 to 0x7FF: the GPMC window and the peripherals, as device memory (not cached)
     for (int i=0x000; i < 0x020; i++) mmu_table[i] = ((i | 0x020) << 20) | GPMC_ATTR;
     for (int i=0x020; i < 0x800; i++) mmu_table[i] = (i << 20) | GPMC_ATTR;
     // 0x800 to 0x9FF: the DDR3, cached write-back / write-allocate
     for (int i=0x800; i < 0xA00; i++) mmu_table[i] = (i << 20) | SEC_NORMAL_WB;
-    // 0x400 to 0x403: the internal ROM and SRAM, cached the same way (0x403 holds the top of the SRAM: the stack and this table; left as device memory every stack access cost ~70 ns)
+    // 0x400 to 0x403: the internal ROM and SRAM, cached the same way (0x403 holds the top of the SRAM: the stack and the bootloader; left as device memory every stack access cost ~70 ns).
+    // The platform window maps the SRAM with the same attributes (miniboot/window.c), so PJIT's view and this one agree.
     for (int i=0x400; i <= 0x403; i++) mmu_table[i] = (i << 20) | SEC_NORMAL_WB;
 
-    CP15DCacheFlushBuff((uint32_t)mmu_table, sizeof(mmu_table));
+    CP15DCacheFlushBuff((uint32_t)mmu_table, MMU_PAGETABLE_NUM_ENTRY * sizeof(uint32_t));
     
     mmu_start((uint32_t)mmu_table);
 

@@ -64,7 +64,6 @@ extern uint16_t buffee_shadow[];
 extern uint32_t buffee_wlog[], buffee_wlog_pos;
 extern uint32_t sample_stop, sample_verbose, buffee_last_pc, buffee_last_r4; extern volatile uint32_t buffee_sample_stopped;   // the sampler ends pjit_run() after sample_stop samples (0 = never); sample_verbose prints each one
 #define BUFFEE_REROLL_EXIT(k) (0x110u + (k))  // the bootloader re-initialises a Buffee-side piece (k: bit 0 PRU, bit 1 GreenPAK image, bit 2 GPMC), recalibrates and calls the payload again (tests/buffee/buffee_reroll.c)
-#define BUFFEE_BREAK_EXIT   0x1B0u         // ESC three times on the UART while the payload runs: buffee_irq_c hands the CPU straight back to the bootloader's menu (not a restart code)
 #define BUFFEE_RESET_EXIT   0x100u         // pjit_run()'s result when the Amiga's RESET line fell (pjit_platform_irq posted level 8)
 uint16_t buffee_peek16(uint32_t a);       // a guest word for a report, read without faulting (an odd or unmapped address reads $EEEE)
 #define BUFFEE_MAILBOX      ((volatile uint32_t *)BUFFEE_DDR(0x9F5FFFF0u))   // bootloader -> payload: 1 = this is a restart after an Amiga reset (the bootloader recalibrated the bus)

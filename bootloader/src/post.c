@@ -5,12 +5,13 @@
  * Copyright (c) 2021-2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
+#include "stage.h"
 #include "main.h"
 #include "post.h"
 
 #define DDR_BASE 0x80000000u
 #define DDR_SIZE 0x20000000u            /* 512 MB */
-#define DDR_STEP 0x01000000u            /* the full test looks at ESC and prints progress every 16 MB */
+#define DDR_STEP 0x01000000u            /* the full test feeds the watchdog and prints progress every 16 MB */
 
 int DDRLineTest(void) {
     volatile uint32_t* m = (volatile uint32_t*)DDR_BASE;
@@ -47,25 +48,28 @@ __attribute__((noinline)) static uint32_t* check(uint32_t* p, uint32_t bytes, ui
     return 0;
 }
 
-static int stopped(void) { UART0Ready(); return uart_esc_seen || uart_break; }
+/* All of the DDR but its top megabyte, which holds the runtime's page table (hal/mmu.c) while the MMU is on. */
+#define DDR_TESTED (DDR_SIZE - 0x100000u)
 
 int DDRFullTest(void) {
     double t0 = ReadDMTimerSeconds();
-    uint32_t a, x, *bad;
+    uint32_t a, n, x, *bad;
     int pass;
 
-    info("DDR: testing all of the 512 MB ");
+    info("DDR: testing 511 of the 512 MB ");
     for (pass = 0; pass < 2; pass++) {
         x = pass ? 0xFFFFFFFFu : 0;
-        for (a = DDR_BASE; a < DDR_BASE + DDR_SIZE; a += DDR_STEP) {
-            fill((uint32_t*)a, DDR_STEP, x);
-            if (stopped()) { printf("\nDDR test stopped\n"); return POST_STOPPED; }
+        for (a = DDR_BASE; a < DDR_BASE + DDR_TESTED; a += DDR_STEP) {
+            n = DDR_BASE + DDR_TESTED - a < DDR_STEP ? DDR_BASE + DDR_TESTED - a : DDR_STEP;
+            fill((uint32_t*)a, n, x);
+            WatchdogFeed();
         }
-        for (a = DDR_BASE; a < DDR_BASE + DDR_SIZE; a += DDR_STEP) {
-            bad = check((uint32_t*)a, DDR_STEP, x);
+        for (a = DDR_BASE; a < DDR_BASE + DDR_TESTED; a += DDR_STEP) {
+            n = DDR_BASE + DDR_TESTED - a < DDR_STEP ? DDR_BASE + DDR_TESTED - a : DDR_STEP;
+            bad = check((uint32_t*)a, n, x);
             if (bad) { printf("\nDDR: %08lX reads %08lX, expected %08lX\n", (unsigned long)bad, (unsigned long)*bad, (unsigned long)((uint32_t)bad ^ x)); return POST_FAILED; }
             if (((a + DDR_STEP) & 0x3FFFFFFu) == 0) info(".");
-            if (stopped()) { printf("\nDDR test stopped\n"); return POST_STOPPED; }
+            WatchdogFeed();
         }
     }
     info(" ok in %0.1f s\n", ReadDMTimerSeconds() - t0);

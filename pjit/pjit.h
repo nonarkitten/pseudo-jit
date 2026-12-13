@@ -408,7 +408,7 @@ _Static_assert(DR_CL_COUNT <= DR_CL_COUNT_, "pjit_arena_t.links is too small for
 #define DR_TAG_SHIFT    (DR_CL_SHIFT + DR_LINE_BITS)    /* 19: the guest bytes the cache spans, as a shift */
 // The fill writes an instruction's code straight into its slots: the tables are made so that every layout fits its span (tools/gen/maketables.py). One that
 // ran past it would be `svc #PJIT_VEC_INTERP` in its first slot, which interprets it (runtime_dr.s fill_overflow).
-/// What the fill placed (runtime_dr.s; little-endian, the fill runs E=LE): the ESC report's SLOTS line.
+/// What the fill placed (runtime_dr.s; little-endian, the fill runs E=LE): the exit report's SLOTS line.
 struct pjit_place {
     uint32_t fit, interp;   // instructions placed; instructions longer than their span, interpreted (fill_overflow: never expected)
     uint32_t op;            // the opcode of the last of those

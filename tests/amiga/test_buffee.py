@@ -70,7 +70,7 @@ open(amiga_rom, "wb").write(kickstart(0x40000, (34, 5)))
 
 print("buffee on the simulated board")
 rc, out, err = run()
-check("status on a blank board", rc == 0 and "  PJIT    empty" in out and "MAPROM=OFF" in out, out + err)
+check("status on a blank board", rc == 0 and "  PJIT 1  empty" in out and "MAPROM=OFF" in out, out + err)
 
 check("... and says the command is not resident (no tag found)", "Resident  no: Kickstart did not find the tag" in out, out)
 rc, out, err = run(tag=1)
@@ -94,26 +94,61 @@ check("a file that cannot be opened leaves the settings as they were",
       rc == 10 and "Cannot open nosuch.rom" in out and "Settings saved" not in out and (open(eeprom, "rb").read() if os.path.exists(eeprom) else b"") == before, out)
 
 rc, out, err = run("PJIT=df0:pjit.lzt")
-h, data = slot(0x90000)
-check("PJIT= stores into the update slot", h[0] == 0x544A4A50 and h[1] == len(bundle) and data == bundle and h[2] == zlib.crc32(bundle) and h[3] == 1, f"{h} {out}")
+h, data = slot(0x280000)
+check("PJIT= stores into PJIT slot 2", h[0] == 0x544A4A50 and h[1] == len(bundle) and data == bundle and h[2] == zlib.crc32(bundle) and h[3] == 1, f"{h} {out}")
 check("... and reboots", "[board reset]" in err and "Rebooting" in out, out + err)
-h0, _ = slot(0x20000)
-check("... and leaves the backup slot alone", h0[0] != 0x544A4A50)
+h0, _ = slot(0x200000)
+check("... and leaves PJIT slot 1 alone", h0[0] != 0x544A4A50)
 
 rc, out, err = run("PJIT=pjit.lzt", "VERIFY")
-check("VERIFY finds it", rc == 0 and "Same as the update slot, #1" in out, out)
+check("VERIFY finds it", rc == 0 and "Same as PJIT slot 2, #1" in out, out)
 
 rc, out, err = run("PJIT=pjit2.lzt", "VERIFY")
 check("VERIFY of another file says no (return code 5)", rc == 5 and "Not in the flash" in out, out)
 
 rc, out, err = run("PJIT=pjit2.lzt", "NOREBOOT")
-h, data = slot(0x90000)
+h, data = slot(0x280000)
 check("a second bundle gets #2", h[3] == 2 and data == bundle2, str(h))
 check("NOREBOOT does not reboot", "[board reset]" not in err and "Used from the next boot" in out, out + err)
 
 rc, out, err = run("PJIT=notabundle", "NOREBOOT")
-h, data = slot(0x90000)
+h, data = slot(0x280000)
 check("a file that is not a bundle is refused, the slot kept", rc == 10 and "Not a PJIT bundle" in out and data == bundle2, out)
+
+def slotimage(magic, data, iface=1, build="test build", seq=0):
+    """A slot image as tools/buffee/mkslot.py writes one: the 256-byte header page, then the data."""
+    h = bytearray(b"\xff" * 0x100)
+    h[0:16] = magic + struct.pack("<III", len(data), zlib.crc32(data) & 0xFFFFFFFF, seq)
+    h[0x20:0x24] = struct.pack("<I", iface)
+    b = build.encode() + b"\0"
+    h[0x40:0x40 + len(b)] = b
+    return bytes(h) + data
+
+
+runtime = blob(60000)
+open(os.path.join(work, "runtime.slot"), "wb").write(slotimage(b"PJRT", runtime, build="runtime test"))
+open(os.path.join(work, "runtime9.slot"), "wb").write(slotimage(b"PJRT", runtime, iface=9))
+open(os.path.join(work, "pjit.slot"), "wb").write(slotimage(b"PJJT", bundle, build="PJIT test"))
+
+rc, out, err = run("RUNTIME=runtime.slot", "NOREBOOT")
+h, data = slot(0x030000)
+f = open(flash, "rb").read()
+check("RUNTIME= stores a runtime slot image into runtime slot 2", rc == 0 and h[0] == 0x54524A50 and data == runtime and f[0x030040:0x03004C] == b"runtime test", out)
+check("... and leaves runtime slot 1 alone", slot(0x010000)[0][0] != 0x54524A50)
+rc, out, err = run("RUNTIME=runtime.slot", "VERIFY")
+check("RUNTIME= VERIFY finds it", rc == 0 and "Same as runtime slot 2" in out, out)
+rc, out, err = run("RUNTIME=runtime9.slot", "NOREBOOT")
+check("a runtime for another interface is refused", rc == 10 and "interface 9" in out and slot(0x030000)[1] == runtime, out)
+rc, out, err = run("RUNTIME=pjit.lzt", "NOREBOOT")
+check("RUNTIME= of a file that is not a runtime slot image is refused", rc == 10 and "Not a runtime slot image" in out, out)
+rc, out, err = run("PJIT=pjit.slot", "NOREBOOT")
+h, data = slot(0x280000)
+f = open(flash, "rb").read()
+check("PJIT= takes a slot image: its bundle and build text", rc == 0 and data == bundle and f[0x280040:0x280049] == b"PJIT test", out)
+rc, out, err = run("PJIT=pjit.slot", "VERIFY")
+check("... and VERIFY finds it", rc == 0 and "Same as PJIT slot 2" in out, out)
+rc, out, err = run("LOG")
+check("LOG shows the board's log", rc == 0 and "the mock board's log" in out, out)
 
 rc, out, err = run("ROM=kick.rom", "NOREBOOT")
 h, data = slot(0x100000)
@@ -136,6 +171,8 @@ check("COPYROM stores the Amiga's ROM (as MapROM sizes it: 512 KB)", rc == 0 and
 rc, out, err = run("FASTRAM=200000/8", "MAPROM=FLASH", "NOREBOOT")
 rc2, out2, _ = run("STATUS")
 check("FASTRAM= and MAPROM= are saved", rc == 0 and "FASTRAM=200000/8" in out2 and "MAPROM=FLASH" in out2, out + out2)
+rc, out, err = run("STATUS")
+check("a save puts the settings on trial (the next boot tries them; PJIT's good mark ends the trial)", "new settings on trial" in out, out)
 
 rc, out, err = run("FASTRAM=NONE", "NOREBOOT")
 rc2, out2, _ = run()
@@ -184,8 +221,8 @@ check("an init that finds no dos.library tells the board so", rc == 0 and "[resi
 rc, out, err = run(execver=37, ver=37)
 check("Kickstart 2.04/2.05 (exec 37): the status says the command is resident from 3.0 on", rc == 0 and "Resident  no (Kickstart 3.0 and later)" in out, out)
 rc, out, err = run("PJIT=pjit.lzt", "NOREBOOT", res=True)
-h, data = slot(0x90000)
-check("resident: PJIT= stores a bundle", rc == 0 and data == bundle and h[3] == 3, f"{h} {out}")
+h, data = slot(0x280000)
+check("resident: PJIT= stores a bundle", rc == 0 and data == bundle and h[3] == 4, f"{h} {out}")
 
 def rcs(err):
     return re.findall(r"\[rc (\d+)\]", err)
@@ -193,12 +230,12 @@ def rcs(err):
 
 rc, out, err = run("BOGUS", "--", "STATUS", "--", "PJIT", "pjit.lzt", "VERIFY", "--", "PACE", "60", res=True)
 check("resident, four runs on one copy: each reads its own arguments and nothing is freed twice",
-      rcs(err) == ["10", "0", "0", "0"] and out.count("Next boot") == 1 and "Same as the update slot, #3" in out and "Pace 60 %" in out, out + err)
+      rcs(err) == ["10", "0", "0", "0"] and out.count("Next boot") == 1 and "Same as PJIT slot 2, #4" in out and "Pace 60 %" in out, out + err)
 rc, out, err = run("PJIT=pjit.lzt", "VERIFY", "--", "BOGUS", "--", "STATUS")
 check("the same for a program whose memory is not loaded again", rcs(err) == ["0", "10", "0"] and "Next boot" in out, out + err)
 
 rc, out, err = run("PACE", "40", "PJIT=\"pjit.lzt\"", "VERIFY", ver=34)
-check("Kickstart 1.3: the command's own reading of the template (KEY value, a quoted value)", rc == 0 and "Pace 40 %" in out and "Same as the update slot, #3" in out, out)
+check("Kickstart 1.3: the command's own reading of the template (KEY value, a quoted value)", rc == 0 and "Pace 40 %" in out and "Same as PJIT slot 2, #4" in out, out)
 rc, out, err = run("?", ver=34)
 check("Kickstart 1.3: ? shows the template", rc == 0 and out.startswith("PJIT/K,ROM/K,"), out)
 rc, out, err = run("BOGUS", ver=34)

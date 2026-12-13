@@ -13,6 +13,8 @@
 #include "blk.h"
 #include "control.h"
 #include "buffee_cmd.h"
+#include "window.h"
+#include "handoff.h"
 
 #define REG32(a)        (*(volatile uint32_t *)(a))
 #define UART0_BASE      BUFFEE_IO(0x44E09000u)
@@ -31,7 +33,7 @@ void bbb_led(uint32_t mask) { (void)mask; }
 
 // ---- performance monitor -----------------------------------------------------------------------------------------------------
 #ifdef PMU_CACHE
-// The cache study (-DPMU_CACHE=1 or 2): the four counters count these events whatever the caller asks for, and the ESC report gives their totals since the start
+// The cache study (-DPMU_CACHE=1 or 2): the four counters count these events whatever the caller asks for, and the exit report gives their totals since the start
 // (64-bit, added up at every interrupt: one comes far more often than a 32-bit counter wraps).
 //   1: L2 accesses (0x43), L2 cacheable misses (0x44), L1D refills (0x03), L1I refills (0x01);  2: L1I accesses (0x50), L1I refills, L1D accesses (0x04), L1D refills;
 //   3: L2 accesses, L2 misses, AXI read and write data transfers (0x45, 0x46: what leaves the core, to the DDR or the Amiga's bus)
@@ -94,6 +96,7 @@ static uint32_t pagetable[4096] __attribute__((aligned(16384)));
 #define PAGE_GUEST   0x7Fu              // the same as a small page: TEX 1, C, B, AP 3, XN
 #define BOOT_VERBOSE 1u                 // bootinfo boot_flags: the boot report is on
 #define BOOT_NOSWAP  8u                 // bootinfo boot_flags (bootloader/inc/config.h): the board has no byte swapper
+#define BOOT_RAMRUN  16u                // bootinfo boot_flags: a bundle run once from RAM (the RN frame), not a slot's
 #define BUS_DOMAIN   (1u << 5)          // section descriptor domain 1: the Amiga's address space on a board without the byte swapper
 #define DOMAIN_MASK  0x1E0u
 #define DACR_NOSWAP  0x00000001u        // domain 0 client, every other domain no access: an access in domain 1 is a domain fault
@@ -130,6 +133,7 @@ static int code_section(uint32_t s)              // a megabyte of the platform's
         || (s >= c && s < BUFFEE_CACHE_TOP >> 20);
 }
 
+static uint32_t window_l2tab[256] __attribute__((aligned(1024)));   // the platform window's pages (miniboot/window.c)
 static void smc_regions_init(void);
 static void smc_clear(void);
 static void smc_xlat_rom(int on);
@@ -150,6 +154,8 @@ static void mmu_init(void)
     for (unsigned k = 0; k < sizeof io / sizeof io[0]; k++) pagetable[(BUFFEE_IO_VA >> 20) + k] = ((uint32_t)io[k] << 20) | SEC_DEVICE | SEC_XN;
     ddr_lo = ddr_low() >> 20;
     for (uint32_t s = ddr_lo; s < 0x200; s++) pagetable[s] = ((s << 20) + BUFFEE_DDR_SHIFT) | SEC_DDR | (code_section(s) ? 0 : SEC_XN);
+    window_l2(window_l2tab);                                              // the platform window over the DDR's top megabyte, which nothing of PJIT's uses
+    pagetable[WINDOW_VA >> 20] = WINDOW_L1(buffee_pa(window_l2tab));
 #ifdef WTRACE
     for (uint32_t k = 0; k < 12; k++) pagetable[(WL_VA >> 20) + k] = (0x92000000u + (k << 20)) | SEC_DDR | SEC_XN;
 #endif
@@ -396,7 +402,7 @@ static uint32_t guest_pc_of(uint32_t host)
     return __builtin_bswap32(cpu_state.ipc);
 }
 
-/// One sample of the PC sampler into the tally the ESC report prints (PROF).
+/// One sample of the PC sampler into the tally the exit report prints (PROF).
 static void prof_note(uint32_t h)
 {
     uint32_t base = (uint32_t)cpu_state.cache_data, g, k, low = 0;
@@ -477,6 +483,150 @@ void buffee_sampler_start(uint32_t cycles)
 }
 
 void bbb_exit(uint32_t code);
+
+// ---- the staged boot (docs/buffee/BOOT_STAGES.md) ---------------------------------------------------------------------------------------
+// The runtime names the bootloader's handoff in the boot information. PJIT then maps the platform window (mmu_init), says where in the handoff, sends its IRQ vector to the
+// bootloader's entry in the window (which serves the UART and passes every other interrupt on to pjit_irq_entry through irq_next), and runs the heartbeat: DMTimer2 at 4 Hz,
+// whose interrupt sets pjit_beat; the routers' polls feed the watchdog (runtime.s, BEAT_POLL). At the third beat fed the slot PJIT came from is marked good. boot.S puts the
+// handoff back as the runtime had it when PJIT returns. A bundle run once from RAM (RN: the lab's tests, many of them bare-metal, with IRQs masked and no guest
+// to feed it) starts with the watchdog stopped; the first heartbeat, which comes only once guest code runs with IRQs on, starts it again.
+#define INT_HEARTBEAT   68u                             // DMTimer2
+#define HEARTBEAT_TICKS 6000000u                        // 0.25 s on the 24 MHz crystal
+#define TIMER2(off)     REG32(BUFFEE_IO(0x48040000u) + (off))
+_Static_assert(BUFFEE_IO(0x48040038u) == 0x1C540038u && BUFFEE_IO(0x482000CCu) == 0x1C7000CCu, "boot.S stops the heartbeat at these addresses");
+volatile handoff_t *buffee_handoff;                     // 0: no bootloader in front of the runtime (boot.S reads it at the exit)
+static int wdt_held;                                    // the watchdog was stopped for a bundle run from RAM, until the first heartbeat
+#define WDT1(off) REG32(BUFFEE_IO(0x44E35000u) + (off))
+static void wdt_spr(uint32_t a, uint32_t b) { WDT1(0x48) = a; while (WDT1(0x34)) ; WDT1(0x48) = b; while (WDT1(0x34)) ; }
+uint32_t buffee_irq_next_before;                        // the runtime's handler in irq_next, back at the exit
+extern uint32_t buffee_irq_target;                      // boot.S: where the IRQ vector goes
+extern volatile uint32_t pjit_beat, pjit_beats, pjit_beat_wtgr;
+extern void pjit_irq_entry(void);
+void ReadSPIBlock(uint32_t addr, void *buffer, uint8_t len);        // the runtime's flash code (bootloader/hal/flash.c), built into the payload
+void WriteSPIBlock(uint32_t addr, const void *buffer, uint8_t len);
+void ctl_hw_init(void);                                             // control_board.c: the SPI flash and the I2C bus set up for it
+int ctl_settings_good(void);                                        // control.c: the settings trial passed
+
+/* The runtime's log (bootloader/src/request.h, log_t), through the window: 'BLOG' and its address are the words at 0x402F0420 of the runtime's image. Every boot
+   appends to it and a reset of the board keeps it, so the `buffee` command can show what happened (BFC_LOG). 0 when there is none. */
+typedef struct { uint32_t magic, size, head; char buf[]; } rt_log_t;
+static volatile rt_log_t *rt_log(void)
+{
+    const volatile uint32_t *p = (const volatile uint32_t *)(WINDOW_VA + WINDOW_SRAM(0x402F0420u));
+    volatile rt_log_t *l;
+
+    if (!buffee_handoff || p[0] != 0x474F4C42u || p[1] < 0x402F0400u || p[1] >= 0x4030C000u - 0x200Cu) return 0;
+    l = (volatile rt_log_t *)(WINDOW_VA + WINDOW_SRAM(p[1]));
+    return l->magic == 0x474F4C42u && l->size == 0x2000u ? l : 0;
+}
+
+/* A line to the console and into the runtime's log. */
+static void staged_log(const char *fmt, ...)
+{
+    char b[160];
+    va_list ap;
+    volatile rt_log_t *l = rt_log();
+
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    printf("%s", b);
+    for (int i = 0; l && b[i]; i++) l->buf[l->head++ % l->size] = b[i];
+}
+
+uint32_t ctl_log(char *dst, uint32_t max)
+{
+    volatile rt_log_t *l = rt_log();
+    uint32_t n, start;
+
+    if (!l) return (uint32_t)snprintf(dst, max, "No log: the board did not start through the staged boot's runtime\n");
+    n = l->head < l->size ? l->head : l->size;
+    if (n > max) n = max;
+    start = l->head - n;
+    for (uint32_t i = 0; i < n; i++) dst[i] = l->buf[(start + i) % l->size];
+    return n;
+}
+
+static void staged_start(void)
+{
+    const volatile uint8_t *bi = BUFFEE_BOOTINFO;
+    uint32_t pa;
+    volatile handoff_t *h;
+
+    if (*(const volatile uint32_t *)bi != 0x544F4F42u) return;
+    pa = *(const volatile uint32_t *)(bi + 48);
+    if (pa < 0x4030C000u || pa > 0x40310000u - sizeof(handoff_t)) return;
+    h = (volatile handoff_t *)(WINDOW_VA + WINDOW_SRAM(pa));
+    if (h->magic != HANDOFF_MAGIC || h->version != HANDOFF_VERSION) return;
+    buffee_handoff = h;                                 // (IRQs are masked from boot.S until the guest runs)
+    buffee_irq_next_before = h->irq_next;
+    h->window = WINDOW_VA;
+    h->irq_next = (uint32_t)pjit_irq_entry;
+    h->stage = STAGE_PJIT;
+    buffee_irq_target = WINDOW_VA + WINDOW_SRAM(0x4030C018u);
+    REG32(BUFFEE_IO(0x44E00508u)) = 1;                  // CLKSEL_TIMER2_CLK: the 24 MHz crystal
+    REG32(BUFFEE_IO(0x44E00080u)) = 2;                  // CM_PER_TIMER2_CLKCTRL: on
+    while (REG32(BUFFEE_IO(0x44E00080u)) & (3u << 16)) ;
+    TIMER2(0x10) = 1;                                   // TIOCP_CFG: soft reset
+    while (TIMER2(0x10) & 1) ;
+    TIMER2(0x40) = 0u - HEARTBEAT_TICKS;                // TLDR (TWPS: the posted writes)
+    while (TIMER2(0x48)) ;
+    TIMER2(0x3C) = 0u - HEARTBEAT_TICKS;                // TCRR
+    while (TIMER2(0x48)) ;
+    TIMER2(0x2C) = 2;                                   // IRQENABLE_SET: the overflow
+    REG32(INTC + 0x100 + 4 * INT_HEARTBEAT) = 1u << 2;  // ILR: IRQ, priority 1 (the UART's is 0)
+    REG32(INTC + 0x88 + 0x20 * (INT_HEARTBEAT >> 5)) = 1u << (INT_HEARTBEAT & 31);   // MIR_CLEAR
+    pjit_beat_wtgr = BUFFEE_IO(0x44E35030u);            // WDT1's WTGR
+    if (bi[9] & BOOT_RAMRUN) {
+        wdt_spr(0xAAAA, 0x5555);                        // stopped until the guest runs
+        wdt_held = 1;
+    }
+    TIMER2(0x38) = 3;                                   // TCLR: start, auto-reload
+    while (TIMER2(0x48)) ;
+    if (bi[9] & BOOT_RAMRUN) staged_log("Buffee PJIT (%s %s) from RAM\n", __DATE__, __TIME__);
+    else staged_log("Buffee PJIT (%s %s) slot %u\n", __DATE__, __TIME__, (unsigned)h->pjit_slot);
+}
+
+// The third beat fed: the slot PJIT came from has proved itself (one byte of its header; the control page, which also uses the flash, runs with IRQs masked).
+static void staged_good(void)
+{
+    static int done;
+    const volatile uint8_t *bi = BUFFEE_BOOTINFO;
+    uint32_t off;
+    uint8_t g, zero = 0;
+    int k;
+
+    if (done || !buffee_handoff || pjit_beats < 3) return;
+    done = 1;
+    k = bi[36];
+    if (k > 1) return;
+    off = k ? SLOT_PJIT2_OFF : SLOT_PJIT1_OFF;
+    ctl_hw_init();
+    ReadSPIBlock(off + SLOT_AT_GOOD, &g, 1);
+    if (g) {
+        WriteSPIBlock(off + SLOT_AT_GOOD, &zero, 1);
+        staged_log("PJIT %d: good\n", k + 1);
+    }
+    buffee_handoff->pjit.view[k].good = 1;
+    if (ctl_settings_good()) staged_log("settings: good\n");     /* the settings on trial (if they are) booted this far */
+}
+
+// The UART service's frames for PJIT (docs/buffee/BOOT_STAGES.md): EX prints the exit report and hands the CPU back (the runtime resets the board), RN hands it back
+// for a bundle over XMODEM (bbb_return works from any mode: guest code and bare-metal loops alike stop here).
+#define RET_RUN  0x130u                                 // bootloader/src/payload.c
+#define RET_STOP 0x1B0u
+static void buffee_report(void);
+static void staged_request(void)
+{
+    uint32_t r = buffee_handoff ? buffee_handoff->request : 0;
+
+    if (r != ('E' << 8 | 'X') && r != ('R' << 8 | 'N')) return;
+    buffee_handoff->request = 0;
+    REG32(INTC_CONTROL) = 1; __asm__ volatile("dsb");  // (bbb_exit does not come back here to agree the next IRQ)
+    staged_log("\n[BUFFEE] %s\n", r == ('E' << 8 | 'X') ? "EX: the exit report, then a reset" : "RN: back to the runtime for a bundle");
+    bbb_exit(r == ('E' << 8 | 'X') ? RET_STOP : RET_RUN);
+}
+
 unsigned buffee_irq_c(void)
 {
 #ifdef PMU_CACHE
@@ -508,17 +658,17 @@ unsigned buffee_irq_c(void)
         REG32(GPIO3 + G_IRQSTATUS0) = st;
         if (st) { buffee_reset_events++; buffee_reset_pending = 1; lvl = 8; }     // level 8 = RESET: pjit_run() returns 0x100
         else lvl = buffee_ipl();
-    } else if (n == 72) {                               // UART0 receive (the bootloader left the interrupt on): ESC three times in a row = back to the bootloader's menu
-        static uint32_t esc_run;
-        while (REG32(UART0_BASE + 0x14) & 1) {          // LSR bit 0: a byte is waiting
-            uint8_t c = (uint8_t)REG32(UART0_BASE + 0x00);
-            esc_run = (c == 0x1B) ? esc_run + 1 : 0;
-            if (esc_run >= 3) {
-                REG32(INTC_CONTROL) = 1; __asm__ volatile("dsb");
-                printf("\n[BUFFEE] ESC x3: back to the bootloader\n");
-                bbb_exit(BUFFEE_BREAK_EXIT);            // bbb_return works from any mode: guest code and bare-metal loops alike stop here
-            }
+    } else if (n == INT_HEARTBEAT) {
+        TIMER2(0x28) = 2;                               // IRQSTATUS: the overflow
+        pjit_beat = 1;                                  // the next poll feeds the watchdog (runtime.s raises the latch for it)
+        if (wdt_held) {                                 // a bundle run from RAM: the guest runs, the watchdog starts again (reloaded first)
+            WDT1(0x30) = ~WDT1(0x30);
+            while (WDT1(0x34)) ;
+            wdt_spr(0xBBBB, 0x4444);
+            wdt_held = 0;
         }
+        staged_good();
+        staged_request();
         lvl = buffee_ipl();
     } else if (n == 96) {
         uint32_t st = REG32(GPIO0 + G_IRQSTATUS0) & HALT_BIT;
@@ -543,7 +693,7 @@ uint32_t buffee_wlog_all;                                                    // 
 extern uint32_t pjit_trace_frz __attribute__((weak));
 #ifdef WTRACE
 // WTRACE: a big ring (1 M entries) of the CPU's writes to the blitter registers ($040-$07F), DMACON and the interrupt registers, each with the size and the guest PC (cpu->ipc: exact in the interpreter), kept by
-// buffee_trace_custom()'s permission faults and printed by the ESC report: what did the guest write to the blitter, and from where
+// buffee_trace_custom()'s permission faults and printed by the exit report: what did the guest write to the blitter, and from where
 #define WL_N (1u << 20)                                   /* 1 M entries x 12 bytes = 12 MB of free DDR at physical 0x92000000 (above the xmodem buffer and the unpack scratch), mapped by mmu_init() */
 #define buffee_wl ((uint32_t *)WL_VA)
 uint32_t buffee_wl_pos;
@@ -1394,9 +1544,13 @@ uint8_t buffee_iack(unsigned level, int supervisor)
 // ---- boot and exit ----------------------------------------------------------------------------------------------------------------
 extern void bbb_return(uint32_t code);                  // boot.S
 
+__attribute__((weak)) void buffee_move11(void) { }      // move11.c, in the Kickstart bundle only: a 1.1 board moves to the staged boot
+
 void bbb_init(void)
 {
     mmu_init();
+    staged_start();
+    buffee_move11();
     buffee_fc_init();
     {   // the bootloader may have SCTLR.A (alignment check) set; 68K code does word-aligned longword accesses that the A8 handles in hardware once A is clear
         uint32_t v; __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(v));
@@ -1418,7 +1572,7 @@ void bbb_init(void)
     buffee_info("[BUFFEE] up: SCTLR=%08X, IPL level %u\n", ({ uint32_t v; __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(v)); v; }), buffee_ipl());
 }
 
-/// The ESC / exit report of a payload that ran a guest: what the guest and the Amiga were doing (a bare test payload has no guest state to report).
+/// The exit report of a payload that ran a guest: what the guest and the Amiga were doing (a bare test payload has no guest state to report).
 static void buffee_report(void)
 {
 #ifdef PMU_CACHE
@@ -1430,7 +1584,7 @@ static void buffee_report(void)
     printf("\n");
 #endif
     buffee_smc_report();
-    printf("LIVE: %u exceptions delivered in total, guest PC at the ESC interrupt %08X (host PC %08X)\n", (unsigned)pjit_dlog_count, (unsigned)guest_pc_of(buffee_irq_pc), (unsigned)buffee_irq_pc);
+    printf("LIVE: %u exceptions delivered in total, guest PC at the stop %08X (host PC %08X)\n", (unsigned)pjit_dlog_count, (unsigned)guest_pc_of(buffee_irq_pc), (unsigned)buffee_irq_pc);
     printf("REGS:"); for (int i = 0; i < 8; i++) printf(" D%d=%08X", i, (unsigned)__builtin_bswap32((&cpu_state.d0)[i])); for (int i = 0; i < 8; i++) printf(" A%d=%08X", i, (unsigned)__builtin_bswap32((&cpu_state.a0)[i])); printf("\n");   // (through the arena, not r5: a payload that never started a guest has not set r5, whatever it returns)
     if (pjit_oddpc[0]) {
         printf("ODD PC: the first address error on an odd PC: $%08X, A5 $%08X A6 $%08X A7 $%08X SR %04X; the longs at A7:", (unsigned)pjit_oddpc[0], (unsigned)pjit_oddpc[1],
@@ -1675,8 +1829,11 @@ static void buffee_report(void)
 void bbb_exit(uint32_t code)
 {
     static uint32_t exits;                                                          // (bss: zero again when the payload restarts)
+    void WatchdogFeed(void);
+    WatchdogFeed();                                                                 // (the report runs with IRQs masked: no heartbeat)
     printf("[BUFFEE] exit %u\n", (unsigned)code);
-    if (!exits++ && pjit_dt == pjit_arena.dt) buffee_report();                      // a fault inside the report comes back here: no second report, straight back to the bootloader                                  // r5 is the dispatch table only once a guest was set up (pjit_cache_init)
+    if (!exits++ && pjit_dt == pjit_arena.dt) buffee_report();
+    WatchdogFeed();                      // a fault inside the report comes back here: no second report, straight back to the bootloader                                  // r5 is the dispatch table only once a guest was set up (pjit_cache_init)
     /* the PC sampler (INTC line 3, the PMU counter overflow) must not outlive the payload: the bootloader's IRQ handler does not know line 3 and would take it forever */
     __asm__ volatile("mcr p15, 0, %0, c9, c14, 2" :: "r"(0xFFFFFFFFu));              // PMINTENCLR: no counter raises an interrupt
     __asm__ volatile("mcr p15, 0, %0, c9, c12, 3" :: "r"(0xFFFFFFFFu));              // PMOVSR: clear the overflow flags

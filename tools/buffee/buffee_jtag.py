@@ -1,29 +1,31 @@
 #!/usr/bin/env python3
-"""Installs and updates Buffee's firmware through the JTAG header alone: no serial cable, no menu.
+"""Installs and updates Buffee's firmware through the JTAG header alone: no serial cable.
 
-  buffee_jtag.py install [--bootloader FILE] [--bundle FILE] [--set 'ITEM=VALUE;...'] [--copy-rom]
+  buffee_jtag.py install [--boot FILE] [--runtime FILE] [--bundle FILE] [--set 'ITEM=VALUE;...'] [--copy-rom]
   buffee_jtag.py status          the flash slots and the settings
   buffee_jtag.py settings 'ITEM=VALUE;...'
-  buffee_jtag.py erase-update    empties the update slot (the backup bundle boots)
-  buffee_jtag.py log             what the bootloader printed in this boot, also under PJIT (no reset)
+  buffee_jtag.py erase-update    empties PJIT slot 2 (slot 1 boots)
+  buffee_jtag.py store-slot2 B   stores bundle B in PJIT slot 2, the slot the Amiga writes (for tests: the board then starts it on trial)
+  buffee_jtag.py store-rom K     stores Kickstart image K (256 KB, 512 KB or 1 MB) in the flash, for MapROM = flash
+  buffee_jtag.py log             what the runtime printed in this boot, also under PJIT (no reset)
   buffee_jtag.py wipe            erases all of the flash and the EEPROM: the board is then as one never programmed
 
 It needs Python 3 and OpenOCD (0.12 or later) on the path, and a JTAG adapter OpenOCD drives (a J-Link by default;
---interface names another OpenOCD interface file). Everything but `log` resets the board and starts the bootloader
-given with --bootloader in the AM335x's on-chip RAM, from the debugger, so a board with an empty or broken flash can be
-installed the same way as a working one. That bootloader brings the board up (its boot report is printed here) and
-then waits for requests in the DRAM (bootloader/src/request.h): this script loads an image into the DRAM, names it in
-the request page, and the bootloader checks its CRC and writes it into the flash, as menu 3 would. At the end the
-board is reset and boots from the flash.
+--interface names another OpenOCD interface file). Everything but `log` resets the board and starts the runtime (the image
+inside --runtime's slot image) in the AM335x's on-chip RAM, from the debugger, so a board with an empty or broken flash can
+be installed the same way as a working one. That runtime brings the board up (its boot report is printed here) and then
+waits for requests in the DRAM (bootloader/src/request.h): this script loads an image into the DRAM, names it in the request
+page, and the runtime checks its CRC and writes it into the flash. At the end the board is reset and boots from the flash
+through the staged boot (docs/buffee/BOOT_STAGES.md).
 
-`install` writes the bundle into the backup PJIT slot and then the bootloader into the start of the flash (only when
-the flash does not hold the same one already). --set changes settings as on the settings page (menu 4), by item
-number: '1=flash;4=200000/8' sets MapROM to the flash and adds 8 MB of fast RAM at $200000; '11=' restores the
-defaults. --copy-rom (with install or settings) stores a copy of the Amiga's Kickstart in the flash (for MapROM = flash).
+`install` writes the bundle into PJIT slot 1, the runtime into runtime slot 1, then the bootloader into the start of the
+flash (only when the flash does not hold the same one already). --set changes settings by item number: '1=flash;4=200000/8'
+sets MapROM to the flash and adds 8 MB of fast RAM at $200000; '11=' restores the defaults (bootloader/src/settings_set.c).
+--copy-rom (with install or settings) stores a copy of the Amiga's Kickstart in the flash (for MapROM = flash).
 
-`wipe` erases the bootloader, both bundles, the ROM copy and the settings, and checks that the flash and the EEPROM read
-back blank. The board then does nothing at power-on until it is installed again (from here or over the serial port). It
-asks for the word `wipe` first, unless --yes is given.
+`wipe` erases the bootloader, the runtimes, both bundles, the ROM copy and the settings, and checks that the flash and the
+EEPROM read back blank. The board then does nothing at power-on until it is installed again (from here or over the serial
+port: tools/buffee/install.py). It asks for the word `wipe` first, unless --yes is given.
 
 The images default to the files next to this script (a release), else build/firmware/ in the repository.
 """
@@ -38,22 +40,22 @@ import tempfile
 import time
 import zlib
 
-LOAD_ADDR = 0x402F0400          # where the AM335x ROM puts a boot image, and where the bootloader is linked
+LOAD_ADDR = 0x402F0400          # where the AM335x ROM puts a boot image, and where the runtime is linked
 LOG_PTR = 0x402F0420            # 'BLOG' and the address of the console log (bootloader/clib/init.s)
 LOG_MAGIC = 0x474F4C42
 LOG_SIZE = 0x2000
 JTAG_MAGIC = 0x4A544147         # r0 at the entry: started by a debugger
 REQ_PAGE = 0x9F5F0000           # bootloader/src/request.h
 REQ_MAGIC = 0x51524642
-REQ = dict(store_pjit=1, store_rom=2, store_boot=3, copy_rom=4, settings=5, erase_update=6, reboot=7, status=8, wipe=10)
+REQ = dict(store_pjit=1, store_rom=2, store_boot=3, copy_rom=4, settings=5, erase_update=6, reboot=7, status=8, wipe=10, store_runtime=11, store_pjit2=12)
 REQ_READY = 1
 ERRORS = {-1: "the slot is empty", -2: "the flash read back with a bad CRC", -3: "too big for its slot", -4: "the flash did not verify",
-          -10: "the bootloader does not know that request", -11: "the data is outside the free DRAM", -12: "the data arrived with a bad CRC",
+          -10: "the runtime does not know that request", -11: "the data is outside the free DRAM", -12: "the data arrived with a bad CRC",
           -13: "not the kind of image the request names", -14: "the settings did not parse or did not save", -15: "the Amiga's bus is not running",
           -16: "the flash or the EEPROM did not read back blank"}
 TARGET = "am335x.cpu"
 AHB = "am335x.ahb"              # the DAP's AHB-AP on the L3: reads the DRAM and the OCMC RAM without halting the core (not the MPU's own SRAM at 0x402F0400, nor through the caches)
-OCMC = 0x40300000               # the bootloader's .bss, with its console log, starts in the OCMC RAM
+OCMC = 0x40300000               # the runtime's .bss, with its console log, starts in the OCMC RAM
 
 here = os.path.dirname(os.path.abspath(__file__))
 
@@ -98,7 +100,7 @@ class OpenOCD:
             self.outfile.seek(0)
             out = self.outfile.read().decode(errors="replace")
             sys.exit("OpenOCD did not start:\n" + out + "\nIs the adapter plugged in, and the board powered (the Amiga on)?")
-        self.sock.settimeout(120)
+        self.sock.settimeout(900)                               # (a 512 KB bundle into the DRAM at 100 kHz takes about three minutes)
 
     def cmd(self, c):
         self.sock.sendall(c.encode() + b"\x1a")
@@ -161,10 +163,11 @@ class OpenOCD:
 
 
 class Log:
-    """The bootloader's console log (log_t: magic, size, head, buf): prints what is new since the last look."""
+    """The runtime's console log (log_t: magic, size, head, buf): prints what is new since the last look. The log outlives a reset of the board, so it holds
+    the boots before this one too; from_boot: the first look starts at the newest boot's banner."""
 
-    def __init__(self, ocd, phys=False, addr=None):
-        self.ocd, self.phys, self.addr, self.seen = ocd, phys, addr, 0
+    def __init__(self, ocd, phys=False, addr=None, from_boot=False):
+        self.ocd, self.phys, self.addr, self.seen, self.from_boot = ocd, phys, addr, 0, from_boot
 
     def find(self):
         magic, addr = self.ocd.words(LOG_PTR, 2, self.phys)
@@ -181,7 +184,7 @@ class Log:
         if self.addr is None and not self.find():
             return ""
         _, size, head = self.ocd.words(self.addr, 3, self.phys, ahb)
-        if head < self.seen:                                    # the bootloader started again
+        if head < self.seen:                                    # the runtime started again
             self.seen = 0
         start = max(self.seen, head - size)
         out = b""
@@ -192,9 +195,13 @@ class Log:
             w = self.ocd.words(self.addr + 12 + a0, (a1 - a0) // 4, self.phys, ahb)
             out += b"".join(x.to_bytes(4, "little") for x in w)[i - a0:i - a0 + k]
             start += k
+        first = self.seen == 0
         if not peek:
             self.seen = head
-        return out.decode("latin1").replace("\r", "")
+        t = out.decode("latin1").replace("\r", "")
+        if self.from_boot and first and "Buffee runtime" in t:
+            t = t[t.rfind("\nBuffee runtime") + 1:] if "\nBuffee runtime" in t else t
+        return t
 
     def show(self):
         t = self.text()
@@ -204,28 +211,43 @@ class Log:
         return t
 
 
+SLOT_HDR = 0x100
+
+
 def check_bootloader(data):
-    if len(data) < 64 or data[3] != 0xEA or len(data) + 8 > 0x1C000:
-        sys.exit("that does not look like a Buffee bootloader image (it starts with a branch and is under 112 KB)")
+    if len(data) < 64 or data[3] != 0xEA or len(data) > 0x4000:
+        sys.exit("that does not look like the staged boot's bootloader (it starts with a branch and is at most 16 KB): make miniboot")
 
 
-def check_bundle(data):
+def check_runtime(data):
+    if data[:4] != b"PJRT" or int.from_bytes(data[4:8], "little") != len(data) - SLOT_HDR or len(data) > 0x20000:
+        sys.exit("that is not a runtime slot image: make runtime-slot")
+
+
+def split_bundle(data):
+    """A bundle as built (.lzt) or as a slot image (.slot): the bundle, its build text, its interface version (0: the runtime's own)."""
+    build, iface = "", 0
+    if data[:4] == b"PJJT":
+        build = data[0x40:0x80].split(b"\0")[0].decode("ascii", "replace")
+        iface = int.from_bytes(data[0x20:0x24], "little")
+        data = data[SLOT_HDR:SLOT_HDR + int.from_bytes(data[4:8], "little")]
     if data[:4] != b"LZTB":
         sys.exit("that does not look like a PJIT bundle (no LZTB header)")
-    if len(data) > 0x70000 - 0x100:
-        sys.exit("the bundle is bigger than a PJIT slot (448 KB)")
+    if len(data) > 0x80000 - SLOT_HDR:
+        sys.exit("the bundle is bigger than PJIT slot 1 (512 KB)")
+    return data, build, iface
 
 
 class Board:
     def __init__(self, a):
         self.a = a
         self.ocd = OpenOCD(a)
-        self.log = Log(self.ocd)
+        self.log = Log(self.ocd, from_boot=True)
         self.seq = 0
 
-    def start_bootloader(self, image):
-        """Resets the board, stops the ARM as soon as it lets the debugger in (the secure part of the ROM does not; the bootloader in the flash may have
-        started), switches its caches and MMU off, puts the bootloader into the on-chip RAM and starts it in JTAG mode. The bootloader invalidates
+    def start_runtime(self, image):
+        """Resets the board, stops the ARM as soon as it lets the debugger in (the secure part of the ROM does not; the runtime in the flash may have
+        started), switches its caches and MMU off, puts the runtime into the on-chip RAM and starts it in JTAG mode. The runtime invalidates
         the caches before it switches them on, so nothing of what ran before survives."""
         o = self.ocd
         print("Resetting the board through the JTAG header", flush=True)
@@ -247,12 +269,12 @@ class Board:
         o.cmd("catch {%s cache l1 i inval_all}" % TARGET)
         t0 = time.time()
         r = o.cmd("load_image {%s} 0x%x bin" % (os.path.abspath(image).replace("\\", "/"), LOAD_ADDR))
-        print("(the bootloader into the on-chip RAM in %.1f s)" % (time.time() - t0), flush=True)
+        print("(the runtime into the on-chip RAM in %.1f s)" % (time.time() - t0), flush=True)
         if "downloaded" not in r:
-            sys.exit("loading the bootloader into the on-chip RAM failed: %s" % r.strip())
+            sys.exit("loading the runtime into the on-chip RAM failed: %s" % r.strip())
         want = open(image, "rb").read()
         if b"".join(v.to_bytes(4, "little") for v in o.words(LOAD_ADDR, 64)) != want[:256]:
-            sys.exit("the bootloader did not arrive in the on-chip RAM intact")
+            sys.exit("the runtime did not arrive in the on-chip RAM intact")
         o.cmd("reg r0 0x%x" % JTAG_MAGIC)
         o.cmd("reg r1 0")
         o.cmd("reg cpsr 0x1d3")
@@ -260,7 +282,7 @@ class Board:
         print("Bootloader started from the debugger; its report:\n", flush=True)
 
     def wait_ready(self, limit):
-        """Polls the log until the bootloader says it waits, then the request page until it is ready."""
+        """Polls the log until the runtime says it waits, then the request page until it is ready."""
         end = time.time() + limit
         page_ok = False
         while time.time() < end:
@@ -279,9 +301,9 @@ class Board:
                 pass                                            # a read in the first moments after the start can fail: look again
             finally:
                 self.ocd.resume()
-        sys.exit("\nthe bootloader did not get ready within %d s (the log above says how far it got)" % limit)
+        sys.exit("\nthe runtime did not get ready within %d s (the log above says how far it got)" % limit)
 
-    def request(self, name, data=None, text=None, limit=180):
+    def request(self, name, data=None, text=None, iface=0, limit=180):
         o = self.ocd
         o.halt()
         try:
@@ -290,7 +312,7 @@ class Board:
                 w = o.words(REQ_PAGE + 36, 2)                   # buf, buf_max
                 addr, length = w[0], len(data)
                 if length > w[1]:
-                    sys.exit("%d bytes do not fit the bootloader's buffer" % length)
+                    sys.exit("%d bytes do not fit the runtime's buffer" % length)
                 with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
                     f.write(data)
                 t0 = time.time()
@@ -309,6 +331,7 @@ class Board:
                 b += b"\0" * (-len(b) % 4)
                 o.write_words(REQ_PAGE + 64, [int.from_bytes(b[i:i + 4], "little") for i in range(0, len(b), 4)])
             self.seq += 1
+            o.write_words(REQ_PAGE + 52, [iface])
             o.write_words(REQ_PAGE + 4, [REQ[name], addr, length, crc])
             o.write_words(REQ_PAGE + 20, [self.seq])
         finally:
@@ -342,71 +365,48 @@ class Board:
         self.ocd.close()
 
 
-def find_log(ocd):
-    """The console log of the bootloader that ran last, with the core halted; None if there is none (yet)."""
-    for phys in (False, True):                                  # PJIT's page tables may not map the on-chip RAM
-        log = Log(ocd, phys)
-        try:
-            if log.find():
-                return log
-        except IOError:
-            pass
-    return None
-
-
-def find_log_ahb(ocd):
+def find_log_ahb(ocd, boot=False):
     """The console log through the AHB-AP, the core running: its header (magic, size) is searched for at the start of the OCMC RAM. None if not there."""
-    for base in range(OCMC, OCMC + 0x2000, 0x400):
+    for base in range(OCMC, OCMC + 0xC000, 0x400):
         try:
             w = ocd.words(base, 0x100, ahb=True)
         except IOError:
             return None
         for i in range(len(w) - 1):
             if w[i] == LOG_MAGIC and w[i + 1] == LOG_SIZE:
-                return Log(ocd, addr=base + 4 * i)
+                return Log(ocd, addr=base + 4 * i, from_boot=boot)
     return None
 
 
 def cmd_log(a):
-    """Prints the bootloader's console log of this boot without resetting; it is kept while PJIT runs, which prints to the UART only."""
+    """Prints the runtime's console log of this boot without resetting, read through the AHB-AP with the core running (it is in the OCMC RAM; it is kept
+    while PJIT runs, which prints to the UART only, and PJIT cleaned the data cache when it started)."""
     ocd = OpenOCD(a)
     try:
-        try:
-            ocd.halt()
-        except IOError:                                         # a running PJIT often does not take the halt: read past the core (PJIT cleaned the caches when it started)
-            log = find_log_ahb(ocd)
-            if not log:
-                sys.exit("the ARM does not stop for the debugger and no log was found through the AHB-AP")
-            sys.stdout.write(log.text(ahb=True))
-            return
-        try:
-            log = find_log(ocd)
-            if not log:
-                sys.exit("no bootloader log in the on-chip RAM (a bootloader older than the JTAG installer, or the ROM's UART boot)")
-            sys.stdout.write(log.text())
-        finally:
-            ocd.resume()
+        log = find_log_ahb(ocd)
+        if not log:
+            sys.exit("no runtime log in the OCMC RAM (a runtime older than 1.1.1, or the ROM's UART boot)")
+        sys.stdout.write(log.text(ahb=True))
     finally:
         ocd.close()
 
 
-BOOT_ENDS = ("Starting PJIT", "stopped at the menu", "Ready\n] ")     # the last: the menu, whatever stopped the boot
+BOOT_ENDS = ("Starting PJIT", "stopped\n", "no PJIT: waiting")     # the runtime started PJIT, or stopped the boot, or waits for a PJIT over XMODEM
 
 
 FIRST_LOOK = 5                  # seconds after the reset before the first look at the boot
 
 
 def follow_boot(a, limit=90):
-    """Prints the boot from the flash (a first boot tests all of the DDR for about 15 s), until PJIT starts or the bootloader stops at its menu. Each look
-    reads the log through the AHB-AP first, with the core running: a running PJIT often does not take a halt, and it has cleaned the caches when it starts,
-    so that read is current from then on. While the bootloader still runs (or waits at its menu) the log may sit in its data cache: the core is halted and
-    the log read through it."""
+    """Prints the boot from the flash (a first boot tests all of the DDR for about 15 s), until PJIT starts or the runtime stops. The log is read through the
+    AHB-AP, with the core running: the staged boot's watchdog counts on through a halt, and the runtime's log is in the OCMC RAM, which the AHB-AP reaches.
+    What the runtime has printed may sit in its data cache until PJIT starts, which cleans it; so the boot shows when it is over."""
     time.sleep(FIRST_LOOK)
     ocd = OpenOCD(a)
     try:
-        end, log, seen = time.time() + limit, None, ""
+        end, log = time.time() + limit, None
         while time.time() < end:
-            log = log or find_log_ahb(ocd)
+            log = log or find_log_ahb(ocd, boot=True)
             if log:
                 try:
                     t = log.text(ahb=True, peek=True)
@@ -416,23 +416,8 @@ def follow_boot(a, limit=90):
                     sys.stdout.write(log.text(ahb=True))
                     sys.stdout.flush()
                     return "Starting PJIT" in t
-            try:
-                ocd.halt()
-            except IOError:
-                time.sleep(3)
-                continue
-            try:
-                log = log or find_log(ocd)
-                if log:
-                    seen = (seen + log.show())[-4096:]
-            except IOError:
-                pass
-            finally:
-                ocd.resume()
-            if any(m in seen for m in BOOT_ENDS):
-                return "Starting PJIT" in seen
             time.sleep(3)
-        print("\n(the boot did not reach PJIT or the menu within %d s)" % limit)
+        print("\n(the boot did not reach PJIT within %d s)" % limit)
         return False
     finally:
         ocd.close()
@@ -440,50 +425,56 @@ def follow_boot(a, limit=90):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__.split("\n", 1)[1])
-    ap.add_argument("command", choices=["install", "status", "settings", "erase-update", "log", "wipe"])
-    ap.add_argument("value", nargs="?", help="settings: 'ITEM=VALUE;...'")
-    ap.add_argument("--bootloader", default=default_image("bootloader.bin"), help="the bootloader image (default: %(default)s)")
-    ap.add_argument("--bundle", default=default_image("buffee_boot.lzt"), help="the PJIT bundle (default: %(default)s)")
+    ap.add_argument("command", choices=["install", "status", "settings", "erase-update", "store-slot2", "store-rom", "log", "wipe"])
+    ap.add_argument("value", nargs="?", help="settings: 'ITEM=VALUE;...'; store-slot2: the bundle; store-rom: the Kickstart image")
+    ap.add_argument("--boot", default=default_image("miniboot.bin"), help="the bootloader image (default: %(default)s)")
+    ap.add_argument("--runtime", default=default_image("runtime.slot"), help="the runtime's slot image; it also runs the requests (default: %(default)s)")
+    ap.add_argument("--bundle", default=default_image("buffee_boot.slot"), help="the PJIT bundle, a slot image or a .lzt (default: %(default)s)")
     ap.add_argument("--set", dest="settings", help="install: settings to change, 'ITEM=VALUE;...' as on the settings page")
     ap.add_argument("--copy-rom", action="store_true", help="install, settings: store a copy of the Amiga's Kickstart in the flash")
     ap.add_argument("--no-boot", action="store_true", help="install: leave the bootloader in the flash alone")
-    ap.add_argument("--stay", action="store_true", help="leave the board waiting in the bootloader instead of resetting it at the end")
+    ap.add_argument("--stay", action="store_true", help="leave the board waiting in the runtime instead of resetting it at the end")
     ap.add_argument("--interface", default="interface/jlink.cfg", help="OpenOCD interface file (default: %(default)s)")
     ap.add_argument("--adapter-cmd", action="append", help="more OpenOCD commands for the adapter (repeatable)")
     ap.add_argument("--speed", type=int, default=100, help="JTAG clock in kHz (default: %(default)s; the Cortex-A8's debug port on a Buffee "
                     "answered up to 150 kHz through a J-Link and a TC2050 cable)")
     ap.add_argument("--openocd", help="the OpenOCD program")
-    ap.add_argument("--ready-timeout", type=int, default=90, help="seconds the bootloader may take to come up (a first boot tests all of the DDR)")
+    ap.add_argument("--ready-timeout", type=int, default=90, help="seconds the runtime may take to come up (a first boot tests all of the DDR)")
     ap.add_argument("--yes", action="store_true", help="wipe: do not ask")
     ap.add_argument("--verbose", action="store_true")
     a = ap.parse_args()
 
     if a.command == "log":
         return cmd_log(a)
-    if a.command == "settings" and not a.value:
-        ap.error("settings needs 'ITEM=VALUE;...'")
+    if a.command in ("settings", "store-slot2", "store-rom") and not a.value:
+        ap.error("%s needs %s" % (a.command, {"settings": "'ITEM=VALUE;...'", "store-slot2": "a bundle", "store-rom": "a Kickstart image"}[a.command]))
     if a.command == "wipe" and not a.yes:
-        print("This erases ALL of the board's flash (its bootloader, both Kickstart bundles, the ROM copy) and its settings.\n"
+        print("This erases ALL of the board's flash (its bootloader, the runtimes, both Kickstart bundles, the ROM copy) and its settings.\n"
               "Afterwards the board does nothing at power-on until it is installed again.")
         if input("Type wipe to go on: ").strip() != "wipe":
             sys.exit("nothing done")
-    boot = open(a.bootloader, "rb").read()
-    check_bootloader(boot)
-    boot += b"\0" * (-len(boot) % 4)
-    bundle = None
+    runtime = open(a.runtime, "rb").read()
+    check_runtime(runtime)
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+        f.write(runtime[SLOT_HDR:])                             # what runs from the debugger: the image inside the slot image
+    start_image = f.name
+    boot = bundle = None
     if a.command == "install":
-        bundle = open(a.bundle, "rb").read()
-        check_bundle(bundle)
-        print("bootloader %s (%d bytes, CRC %08X)\nbundle     %s (%d bytes, CRC %08X)" % (a.bootloader, len(boot), zlib.crc32(boot) & 0xFFFFFFFF,
-              a.bundle, len(bundle), zlib.crc32(bundle) & 0xFFFFFFFF), flush=True)
+        boot = open(a.boot, "rb").read()
+        check_bootloader(boot)
+        bundle, build, iface = split_bundle(open(a.bundle, "rb").read())
+        print("bootloader %s (%d bytes)\nruntime    %s (%d bytes)\nbundle     %s (%d bytes, CRC %08X) %s" % (a.boot, len(boot), a.runtime, len(runtime),
+              a.bundle, len(bundle), zlib.crc32(bundle) & 0xFFFFFFFF, build), flush=True)
 
     b = Board(a)
     failed = 0
     try:
-        b.start_bootloader(a.bootloader)
+        b.start_runtime(start_image)
         b.wait_ready(a.ready_timeout)
         if a.command == "install":
-            failed |= b.do("store_pjit", data=bundle)
+            failed |= b.do("store_pjit", data=bundle, text=build or None, iface=iface)
+            if not failed:
+                failed |= b.do("store_runtime", data=runtime)
             if a.copy_rom and not failed:
                 failed |= b.do("copy_rom")
             if a.settings and not failed:
@@ -497,6 +488,13 @@ def main():
             if not failed:
                 failed |= b.do("settings", text=a.value)
             b.do("status")
+        elif a.command == "store-slot2":
+            data, build, iface = split_bundle(open(a.value, "rb").read())
+            failed |= b.do("store_pjit2", data=data, text=build or os.path.basename(a.value), iface=iface)
+            b.do("status")
+        elif a.command == "store-rom":
+            failed |= b.do("store_rom", data=open(a.value, "rb").read())
+            b.do("status")
         elif a.command == "erase-update":
             failed |= b.do("erase_update")
             b.do("status")
@@ -506,7 +504,7 @@ def main():
             failed |= b.do("wipe", limit=300)
             b.do("status")
         if a.stay:
-            print("\nThe board waits in the bootloader (ESC on its UART for the menu, or reset it)")
+            print("\nThe board waits in the runtime for requests (reset it to boot from the flash)")
             b.ocd.close()
         else:
             b.reboot("its flash is empty" if a.command == "wipe" and not failed else "it boots from the flash")
@@ -527,7 +525,8 @@ def main():
     except IOError as e:
         b.ocd.close()
         sys.exit("\nJTAG: %s" % e)
-    print("\n" + ("FAILED: see above. The flash's backup is untouched unless the message says otherwise; run the command again." if failed else "Done."))
+    os.unlink(start_image)
+    print("\n" + ("FAILED: see above. PJIT slot 1 and the runtime are untouched unless the message says otherwise; run the command again." if failed else "Done."))
     return 1 if failed else 0
 
 

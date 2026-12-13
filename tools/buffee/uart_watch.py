@@ -3,10 +3,9 @@
 happened, one line each (times to the millisecond):
   uart_watch.py out_prefix [--every 45] [--hours 16] [--running] [--port P]
 --running: PJIT is already running when the script starts (otherwise it waits for a boot).
-* A boot (the bootloader's banner) that this script did not cause is a reset or a power cycle; it must reach PJIT ("starting at") within 90 s. Nothing is sent
-  while a board boots (an ESC there would stop it at the menu).
-* Every --every minutes of a running PJIT: ESC x3, the report is judged (report_check.py; a flagged report goes whole into <out>.flags.txt), then menu 1
-  boots PJIT from the flash again, which must start within 90 s.
+* A boot (the bootloader's banner) that this script did not cause is a reset, a power cycle or the watchdog; it must reach PJIT ("starting at") within 90 s.
+* Every --every minutes of a running PJIT: the EX frame, PJIT's exit report is judged (report_check.py; a flagged report goes whole into <out>.flags.txt),
+  and the board, which resets after the report, must start PJIT from the flash again within 90 s.
 * A line with [ABT] or FATAL is a flag whenever it appears. At the end (--hours, or Ctrl-C) one more report is taken. Nothing is written to the flash or
   the EEPROM."""
 
@@ -57,7 +56,7 @@ def feed(text):
         line, partial = partial.split("\n", 1)
         line = line.replace("\r", "")
         log.write("%s %s\n" % (stamp(), line))
-        if "press ESC for the menu" in line:
+        if "Buffee boot " in line:
             if state["running"] is not None:
                 event("reset or power cycle after %.1f min of PJIT (no report: what it was doing is not known)" % ((time.time() - state["running"]) / 60))
             state["running"] = None
@@ -89,29 +88,23 @@ def read(sec):
 
 
 def report():
-    """ESC x3, judge the report, boot PJIT from the flash again."""
+    """EX, judge the report; the board resets after it and boots PJIT from the flash again."""
     ran = time.time() - state["running"]
     rep = ""
+    state["running"] = None
+    state["ours"] = True
+    s.write(b"BUF![EX]")
     t = time.time()
-    while time.time() - t < 20 and "Ready" not in rep:
-        s.write(b"\x1b\x1b\x1b")
+    while time.time() - t < 30 and "Buffee boot " not in rep:
         rep += read(0.3)
-    if "Ready" not in rep:
-        flag("NO MENU after ESC x3 (PJIT does not answer)", rep)
-        state["running"] = None
+    if "Buffee boot " not in rep:
+        flag("NO REPORT after EX (PJIT does not answer)", rep)
         return
-    rep += read(2.0)
     state["reports"] += 1
     f, info = report_check.judge(rep, ran)
     event("report %d after %.1f min: %s%s" % (state["reports"], ran / 60, info or "", (" FLAG:" + f) if f else ""))
     if f:
         flag("report %d:%s" % (state["reports"], f), rep)
-    s.write(b"\r")
-    read(0.8)
-    s.write(b"1\r")                                         # menu 1: boot PJIT from the flash
-    state["running"] = None
-    state["ours"] = True
-    state["boot"] = time.time()
     t = time.time()
     while time.time() - t < 90 and state["running"] is None:
         read(0.5)

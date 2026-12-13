@@ -1,5 +1,6 @@
 /*
- * uart.c -- UART0, the console: polled output, a receive ring filled by the interrupt, and the break on three ESC presses.
+ * uart.c -- UART0, the console: polled output and a receive ring. Under the staged boot's bootloader the UART is the bootloader's (src/stage.c): its
+ * service fills the handoff's ring and the runtime reads that; started from a debugger, the runtime sets the UART up and fills its own ring from the FIFO.
  *
  * Copyright (c) 2021-2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
@@ -11,8 +12,10 @@
 
 #include "pinmux.h"
 #include "am335x_regs.h"
+#include "stage.h"
 
 void InitUART0(int baud) {
+    if (stage_ho) return;               /* the bootloader's: set up, its receive interrupt on */
     static const pin_muxing_t uart_pins[] = {
         { PINMUX_CONF_UART0_RXD, (PIN_CFG_INEN | PIN_CFG_PDIS | PIN_CFG_M0) },
         { PINMUX_CONF_UART0_TXD, (PIN_CFG_PDIS | PIN_CFG_M0) },
@@ -59,30 +62,27 @@ void UART0Write(int c) {
     UART0_THR->BYTE = (uint8_t)c;
 }
 
-/* Receive side: the FIFO is drained into a ring by the UART interrupt (INTC 72) and, when interrupts are not on yet, from every read. Any ESC sets `uart_esc_seen`
- * (the boot looks at it before it starts PJIT); three ESC in a row (nothing between them) set `uart_break`: whatever is running looks at it at its safe points and
- * returns to the menu. Both checks are off while an xmodem transfer runs (0x1B bytes are possible in binary data). */
+/* Receive side: a ring filled from the bootloader's ring or, without a bootloader, from the FIFO, by the UART interrupt (INTC 72) and, when interrupts are
+ * not on yet, by every read. */
 #define RING 512
 static volatile uint8_t ring[RING];
 static volatile uint16_t rhead, rtail;
-volatile int uart_break;
-volatile int uart_esc_seen;
-volatile int uart_break_enable = 1;
-static uint8_t esc_run;
+
+static void put(uint8_t c) {
+    uint16_t n = (rhead + 1) % RING;
+    if(n != rtail) { ring[rhead] = c; rhead = n; }
+}
 
 static void rx_drain(void) {
-    while(UART0_LSR->BIT.RX_FIFO_E) {
-        uint8_t c = UART0_RHR->BYTE;
-        if(c == 0x1B && uart_break_enable) { uart_esc_seen = 1; if(++esc_run >= 3) { uart_break = 1; esc_run = 0; rhead = rtail = 0; continue; } }
-        else esc_run = 0;
-        uint16_t n = (rhead + 1) % RING;
-        if(n != rtail) { ring[rhead] = c; rhead = n; }
-    }
+    int c;
+    if(stage_ho) { while((c = StageGetc()) >= 0) put((uint8_t)c); return; }
+    while(UART0_LSR->BIT.RX_FIFO_E) put(UART0_RHR->BYTE);
 }
 
 void UART0IRQ(void) { rx_drain(); }
 
 void InitUART0IRQ(void) {
+    if (stage_ho) return;
     UART0_IER->BYTE = 0x01;                 /* RHR interrupt (the receive time-out interrupt rides on it) */
 }
 
@@ -100,9 +100,6 @@ int UART0Ready(void) {
 void UART0Flush(void) {
     drain_masked();
     rtail = rhead;
-    uart_break = 0;
-    uart_esc_seen = 0;
-    esc_run = 0;
 }
 
 int UART0Getkey(void) {
@@ -115,8 +112,8 @@ int UART0Getkey(void) {
 char UART0Read(void) {
     int c;
     while((c = UART0Getkey()) < 0) {
-        IRQPoll();                          /* the idle loop of the menu: a safe point */
-        if(uart_break) { uart_break = 0; return '\r'; }        /* ESC ESC ESC while waiting for a line: end the line, the menu shows */
+        IRQPoll();                          /* the idle loop: a safe point */
+        WatchdogFeed();
     }
     return c;
 }

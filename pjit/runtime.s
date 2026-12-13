@@ -718,7 +718,22 @@ pjit_irq_entry:
 	str	r2, [r5, #CPU_TAGS_GOTO]
 	bl	pjit_bk_unlink                  @ chained loops reach the router within an iteration
 	bl	pjit_blk_fast_clear             @ every entry {an odd key, the slow path}: see blk.s (a zeroed entry matched a transfer to guest address 0)
-2:	ldmfd	sp!, {r0-r3, r12, pc}^
+	ldmfd	sp!, {r0-r3, r12, pc}^
+2:	movw	r2, #:lower16:pjit_beat         @ no level to deliver: a heartbeat still sends the guest to a poll (BEAT_POLL, ipl.inc)
+	movt	r2, #:upper16:pjit_beat
+	ldr	r2, [r2]
+	cmp	r2, #0
+	bne	1b
+	ldmfd	sp!, {r0-r3, r12, pc}^
+
+@ The heartbeat (ipl.inc, BEAT_POLL): the platform's timer interrupt sets pjit_beat; the routers' polls take it, count it and feed the watchdog at pjit_beat_wtgr.
+	.bss                                    @ (zero again at every start: a restart after an Amiga reset counts afresh)
+	.align	2
+	.global	pjit_beat, pjit_beats, pjit_beat_wtgr
+pjit_beat:	.space	4
+pjit_beats:	.space	4
+pjit_beat_wtgr:	.space	4
+	.text
 
 @ An SR-writing instruction found an interrupt posted (cpu->irq_level != 0): the new mask may
 @ let it through. The SR in memory is current; the flags are not (they are rebuilt from its CCR).
@@ -768,6 +783,7 @@ pjit_i_stop:
 	mov	r0, r4
 pjit_i_stop_poll:                       @ E=LE, r0 = the PC after the STOP
 	mov	r4, r0
+	BEAT_POLL r2, r3                        @ (an idle guest waits here, never passing a router)
 	rev	r1, r0
 	str	r1, [r5, #CPU_IPC]
 	ldrb	r1, [r5, #(CPU_SR + 1)]

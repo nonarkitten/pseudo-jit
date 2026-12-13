@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Overnight soak of the stored (autoloaded) bundle across guest memory configurations, with whatever disk is in
-the Amiga's drive. For each configuration the region list is set through the bootloader's Settings
-page (4, 4, the value, 0, y: saved), then N cycles of: J-Link reset, wait for the payload to start, wait WAIT seconds, ESC
-x3, read the report and judge it. The original configuration is restored at the end.
+the Amiga's drive. For each configuration the region list is saved in the EEPROM through the J-Link (buffee_jtag.py
+settings '4=<value>'), then N cycles of: J-Link reset, wait for the payload to start, wait WAIT seconds, the EX frame (PJIT
+prints its exit report, then the board resets), judge the report. The original configuration is restored at the end.
   soak.py out_prefix [--cycles 100] [--wait 12] [--configs 8,4,2,1,0 (MB of host DRAM at $200000, or region strings such as 200000/8BIF)] [--final 0]
 --configs - (and --final -) keeps the stored settings: nothing is written to the EEPROM. Reports are judged by report_check.py.
 Files: <out>.log (one line per cycle), <out>.flags.txt (full reports of every flagged cycle)."""
 
-import subprocess, time, re, os, argparse
+import subprocess, sys, time, re, os, argparse
 from uart import add_port_argument, default_port, open_port
 import report_check
 
@@ -41,39 +41,12 @@ def reset():
     )
 
 
-def to_menu(limit=40):
-    buf = ""
-    t = time.time()
-    while time.time() - t < limit and "Ready" not in buf:
-        s.write(b"\x1b\x1b\x1b")
-        buf += s.read(4000).decode("latin1")
-        time.sleep(0.2)
-    return buf if "Ready" in buf else None
-
-
-def cmd(text, wait=1.2):
-    s.read(100000)
-    s.write(text.encode() + b"\r")
-    time.sleep(wait)
-    return s.read(20000).decode("latin1")
-
-
 def set_regions(val):
-    reset()
-    if to_menu() is None:
-        return False
-    time.sleep(1.5)
-    s.read(20000)
-    cmd("4")
-    cmd("4", 1.0)
-    o = cmd(val, 1.5)
-    ok = "Fast RAM" in o and "rejected" not in o
-    o2 = cmd("0", 1.0)
-    if "[y/N]" in o2:
-        o2 = cmd("y", 2.5)
-    out(
-        "   config set to %r (%s): %s" % (val, "shown" if ok else "NOT SHOWN", re.sub(r"\s+", " ", o2)[-120:])
-    )
+    """Item 4 (Fast RAM) of the settings, saved in the EEPROM by the runtime started from the J-Link (the board then boots from the flash)."""
+    r = subprocess.run([sys.executable, os.path.join(repo, "tools/buffee/buffee_jtag.py"), "settings", "4=" + val], capture_output=True, text=True, cwd=repo)
+    ok = r.returncode == 0
+    out("   config set to %r (%s): %s" % (val, "saved" if ok else "NOT SAVED", re.sub(r"\s+", " ", r.stdout)[-120:]))
+    s.read(100000)
     return ok
 
 
@@ -91,15 +64,12 @@ def cycle(i, expect_mb):
         return "NO START", buf, None
     time.sleep(a.wait)
     rep = ""
+    s.write(b"BUF![EX]")
     t1 = time.time()
-    while time.time() - t1 < 20 and "Ready" not in rep:
-        s.write(b"\x1b\x1b\x1b")
+    while time.time() - t1 < 30 and "Buffee boot " not in rep:
         rep += s.read(5000).decode("latin1")
-        time.sleep(0.15)
-    if "Ready" not in rep:
-        return "NO MENU after ESC x3", buf + rep, None
-    time.sleep(2.0)
-    rep += s.read(20000).decode("latin1")
+    if "Buffee boot " not in rep:
+        return "NO REPORT after EX", buf + rep, None
     full = buf + rep
     el = time.time() - started
     f, info = report_check.judge(rep, el, expect_mb, buf)
@@ -123,7 +93,7 @@ for tag in a.configs.split(","):
         continue
     if (
         "/" in tag
-    ):  # a region string as the menu takes it, e.g. 200000/8BIF: host DRAM only without the B flag
+    ):  # a region string as the settings take it, e.g. 200000/8BIF: host DRAM only without the B flag
         val, mb = tag, (
             0
             if "B" in tag.split("/")[1].upper().replace("MB", "")

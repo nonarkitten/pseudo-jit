@@ -9,6 +9,7 @@
 #include "init.h"
 #include "irq.h"
 #include "mem_be.h"
+#include "stage.h"
 
 #define R32(a) (*(volatile uint32_t*)(a))
 
@@ -90,14 +91,13 @@ void irq_dispatch(void) {
 }
 
 void IRQPoll(void) {
-    int held;
 
     if (!reset_pending) return;
     reset_pending = 0;
-    held = WaitResetReleased(RESET_SETTLE_MS, NULL);
+    WaitResetReleased(RESET_SETTLE_MS);
     R32(GPIO3 + G_IRQSTATUS0) = RESET_BIT; R32(GPIO0 + G_IRQSTATUS0) = HALT_BIT;
     printf("\nAmiga reset (#%lu)\n", (unsigned long)irq_reset_events);
-    if (held >= 0 && irq_reset_cb) irq_reset_cb();
+    if (irq_reset_cb) irq_reset_cb();
 }
 
 void IRQResetMask(int on) {
@@ -119,9 +119,14 @@ void InitIRQ(void) {
     };
     config_mux(ipl_pins);
 
-    R32(INTC_SYSCONFIG) = 2;                                /* soft reset: everything masked */
-    while (!(R32(INTC_SYSSTATUS) & 1)) ;
-    R32(INTC_THRESHOLD) = 0xFF;
+    if (!stage_ho) {                                        /* under the staged boot the controller is the bootloader's: its UART interrupt stays as it is */
+        R32(INTC_SYSCONFIG) = 2;                            /* soft reset: everything masked */
+        while (!(R32(INTC_SYSSTATUS) & 1)) ;
+        R32(INTC_THRESHOLD) = 0xFF;
+    }
+    R32(INTC_ILR(IRQ_GPIO2A)) = 1u << 2;                    /* IRQ, priority 1: below the UART's 0 */
+    R32(INTC_ILR(IRQ_GPIO3A)) = 1u << 2;
+    R32(INTC_ILR(IRQ_GPIO0A)) = 1u << 2;
 
     R32(GPIO2 + G_RISINGDETECT)  |= IPL_MASK;               /* the level is an encoding: every change matters */
     R32(GPIO2 + G_FALLINGDETECT) |= IPL_MASK;
@@ -139,7 +144,8 @@ void InitIRQ(void) {
     R32(GPIO0 + G_IRQSTATUS_SET0) = HALT_BIT;
 
     irq_ipl_level = GetIPL();
-    intc_unmask(IRQ_UART0); InitUART0IRQ(); intc_unmask(IRQ_GPIO2A); intc_unmask(IRQ_GPIO3A); intc_unmask(IRQ_GPIO0A);
+    if (!stage_ho) { intc_unmask(IRQ_UART0); InitUART0IRQ(); }
+    intc_unmask(IRQ_GPIO2A); intc_unmask(IRQ_GPIO3A); intc_unmask(IRQ_GPIO0A);
     asm volatile("cpsie i" ::: "memory");
 }
 

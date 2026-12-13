@@ -1,7 +1,10 @@
-@ Buffee payload boot (a copy of platform/beaglebone/boot.S; main's return value is the exit code); BeagleBone boot: entered from U-Boot (`go 0x82000000`) in SVC mode, little-endian, IRQs off, MMU and caches in whatever state U-Boot left.
-@ Saves everything U-Boot needs back (callee-saved registers, sp, lr, the other modes' stack pointers, CPSR and the CP15 state we are about to change), sets up our
-@ own vectors and stacks, and calls bbb_init() (MMU, caches, log, watchdog, cycle counter), then main(). bbb_return gives the CPU back.
+@ Buffee payload boot (a copy of platform/beaglebone/boot.S; main's return value is the exit code): called by the runtime (docs/buffee/BOOT_STAGES.md) like a function,
+@ with the MMU on and IRQs on. Saves everything the runtime needs back (callee-saved registers, sp, lr, the other modes' stack pointers, CPSR and the CP15 state we are
+@ about to change), masks IRQs, sets up our own vectors and stacks, and calls bbb_init() (MMU, caches, log, the staged boot's window and heartbeat), then main().
+@ bbb_return gives the CPU back. Under the staged boot the IRQ vector goes to the bootloader's IRQ entry through the platform window (buffee_irq_target), which
+@ serves the UART and passes every other interrupt on to pjit_irq_entry.
 #include "buffee.h"
+#include "handoff.h"
         .syntax unified
         .arm
         .section .text.boot
@@ -27,8 +30,11 @@ Entry:
         LDR     pc, =Prefetch_Handler   @ 0x0C Prefetch Abort
         B       Abort_Handler           @ 0x10 Data Abort
         B       .                       @ 0x14 Reserved
-        LDR     pc, =pjit_irq_entry     @ 0x18 IRQ
+        LDR     pc, buffee_irq_target   @ 0x18 IRQ: pjit_irq_entry, or the bootloader's entry in the window (buffee.c)
         LDR     pc, =FIQ_Handler        @ 0x1C FIQ
+        .global buffee_irq_target
+buffee_irq_target:
+        .word   pjit_irq_entry
         .ltorg
 
 Undef_Handler:      MOV     r1, lr
@@ -347,6 +353,7 @@ _start:
         STMIA   r12!, {r4-r11, sp, lr}          @ 10 words
         MOV     r11, r0
         MRS     r0, cpsr
+        CPSID   if                              @ the runtime's vectors are not mapped in the bridge table (the caller's CPSR goes back at the return)
         MRC     p15, 0, r1, c1, c0, 0           @ SCTLR
         MRC     p15, 0, r2, c1, c0, 1           @ ACTLR
         MRC     p15, 0, r3, c2, c0, 0           @ TTBR0
@@ -469,6 +476,26 @@ _start:
 bbb_return:
         MSR     cpsr_c, #MODE_SVC | I_F_BIT
         SETEND  LE
+        @ the staged boot: the heartbeat off, the bootloader's IRQ path and window back as the runtime had them, while PJIT's table still maps the handoff
+        LDR     r12, =buffee_handoff
+        LDR     r12, [r12]
+        CMP     r12, #0
+        BEQ     2f
+        MOVW    r1, #0x0038                     @ BUFFEE_IO(0x48040038), DMTimer2's TCLR: stopped (buffee.c checks the address)
+        MOVT    r1, #0x1C54
+        MOV     r2, #0
+        STR     r2, [r1]
+        MOVW    r1, #0x00CC                     @ BUFFEE_IO(0x482000CC), INTC_MIR_SET2: interrupt 68 (DMTimer2) masked
+        MOVT    r1, #0x1C70
+        MOV     r2, #(1 << 4)
+        STR     r2, [r1]
+        LDR     r1, =buffee_irq_next_before
+        LDR     r1, [r1]
+        STR     r1, [r12, #HANDOFF_AT_IRQ_NEXT]
+        MOV     r2, #0
+        STR     r2, [r12, #HANDOFF_AT_WINDOW]           @ the peripherals at their physical addresses again
+        DSB
+2:
         @ back onto the bridge table, then to the physical address: the bootloader's own table does not map the linked one
         LDR     r12, =uboot_ctx
         LDR     r1, [r12, #52]                  @ the bootloader's TTBR0 (for its walk attributes)

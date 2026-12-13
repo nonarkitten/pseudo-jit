@@ -1,4 +1,4 @@
-"""Judges a payload's ESC report (the lines buffee_boot prints after ESC x3) for the soak tools (soak.py, uart_watch.py):
+"""Judges a payload's exit report (the lines buffee_boot prints when `BUF![EX]` stops it) for the soak tools (soak.py, uart_watch.py):
   flags, summary = judge(report_text, seconds_the_guest_ran, expect_mb=None)
 flags is "" for a healthy report, else a list of what is wrong (" FATAL", " ABORTS", " TRAP(vector@pc,...)", " LOW-IRQ-RATE", " MEM(...)", " no LIVE line");
 summary is one line of counts. Exceptions that are no fault: the 68010 probe `MOVEC` at $F80C3A (vector 4) and the 68020+ probes some software runs

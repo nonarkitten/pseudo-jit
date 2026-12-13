@@ -35,7 +35,7 @@ void main(void) {
      * publish the cumulative edges and cycles since that first edge (smem[8 + 2i], smem[9 + 2i]) and the number of windows done (smem[6], written last). The ARM computes
      * kHz = edges * 200000 / cycles (one edge in 35,000 per window: 29 ppm), any number of windows 1..MEAS_WINDOWS, no timestamps taken at other moments (the ARM-side timer read
      * used before was off by 0.9%). The work per edge is a counter increment, one load of the cycle register and a compare; the publish costs a few more cycles once per window.
-     * An ARM request to start (smem[0] != 0, e.g. a PRU restart from the menu) ends the measurement at the next window. */
+     * An ARM request to start (smem[0] != 0, e.g. a PRU restart) ends the measurement at the next window. */
     {
         volatile uint32_t* ctl = (volatile uint32_t*)0x00022000;       /* PRU0 CTRL: CONTROL (+0), CYCLE (+0xC) */
         uint32_t edges = 0, c0, w = 0, target = MEAS_CYCLES;

@@ -22,6 +22,7 @@
  *     LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
  *     EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+#include "stage.h"
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -81,8 +82,10 @@ static int readchar(int timeout) {
     uint32_t ticks = timeout;
     int c = -1;
     while(ticks--) {
+        WatchdogFeed();                     /* (a transfer that never waits would not reach the timer's feed) */
         c = UART0Getkey();
         if(c != -1) break;
+        if(timeout - ticks == 10) StageRelease();     /* quiet for 10 ms: what the UART service holds as a possible frame is data (miniboot/frame.h) */
         WaitMSDMTimer(1);
     }
     return c;
@@ -109,7 +112,7 @@ static int checkcrc(uint8_t* xbuff, uint32_t len) {
     return (read_crc == calc_crc);
 }
 
-static uint32_t LoadXMODEM_raw(uint32_t start) {
+uint32_t LoadXMODEM(uint32_t start) {
     /*
 
     Xmodem protocol documentation
@@ -185,10 +188,4 @@ static uint32_t LoadXMODEM_raw(uint32_t start) {
     flushinput();
     printf("\n[XFER] %s (last packet %02X)\n", err, packet);
     return 0;
-}
-uint32_t LoadXMODEM(uint32_t start) {
-    uart_break_enable = 0;                  /* three 0x1B in a row can occur in the data */
-    uint32_t n = LoadXMODEM_raw(start);
-    uart_break_enable = 1;
-    return n;
 }
