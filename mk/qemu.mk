@@ -61,7 +61,7 @@ TEST_NAMES = smoke_tables smoke_div smoke_call_exec smoke_branch_exec smoke_loop
 	smoke_xmodes_interp smoke_exception_interp smoke_control_interp smoke_run_dr smoke_ea_alu_dr smoke_xmodes_dr smoke_exception_dr \
 	smoke_control_dr smoke_irq_interp smoke_irq_dr smoke_alias_interp smoke_alias_dr smoke_kernels smoke_movem_sp smoke_movem_sp_dr \
 	smoke_links smoke_rts smoke_gcall smoke_pred smoke_index smoke_index_dr smoke_x_lines smoke_fuse smoke_bsrb smoke_tinybasic smoke_movem_ea smoke_movem_ea_dr \
-	smoke_defer smoke_loops smoke_bcache smoke_ext_audit smoke_ext_audit_interp smoke_lzt smoke_fill_spill smoke_evict_stress \
+	smoke_defer smoke_loops smoke_bcache smoke_ext_audit smoke_ext_audit_interp smoke_lzt smoke_fill_spill smoke_midword smoke_evict_stress \
 	smoke_fill_pad smoke_blkfast_empty smoke_printf smoke_probe_interp smoke_probe_dr smoke_jumptable smoke_dhrystone
 # these depend on the QEMU timer's real-time behaviour: run alone, after the others (an oversubscribed host makes them flaky)
 TIMING_TESTS = smoke_timer smoke_irq_interp smoke_irq_dr

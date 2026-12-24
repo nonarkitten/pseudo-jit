@@ -22,7 +22,8 @@ This directory also has the board's connectors (below).
 
 The runtime runs its self-test and starts PJIT from the slot the staged boot's rules choose ([the boot sequence](../docs/buffee/BOOT_SEQUENCE.md)). The first boot after the
 settings were reset runs the full test (all of the DDR) and prints a report; once one passes, later boots run the short test and print a single line. There is no menu: a failed
-self-test stops the boot, no PJIT in the flash makes it wait for one over XMODEM, and the bootloader's UART service takes its frames throughout.
+self-test stops the boot, no PJIT in the flash makes it wait for one over XMODEM, and the bootloader's UART service takes its frames throughout. A board with no
+clock from a host is on a bench: it asks for what the flash lacks and writes nothing to the EEPROM.
 
 ## Building
 

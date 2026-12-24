@@ -35,7 +35,6 @@ extern int32_t I2C0ReadCmd(uint32_t slave, const uint8_t* cmd, uint32_t cmd_len,
 extern int32_t I2C0Probe(uint32_t slave);           /* the slave answers */
 
 extern void GPSupplyOn(void);                       /* drive ball M1 high: the GreenPAK's supply on a v0.8 or later (nothing on a v0.6) */
-extern void GPSupplyDip(uint32_t ms);               /* M1 low for ms, then high again: such a GreenPAK loads its NVM again */
 extern void AssertReset(void);                      /* drive the Amiga's RESET and HALT low */
 extern void ReleaseReset(void);                     /* let them go (high-Z) */
 extern int  ResetHeld(void);                        /* who holds them low now: 1 RESET, 2 HALT, 3 both, 0 neither */

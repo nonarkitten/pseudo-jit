@@ -18,6 +18,8 @@ void WatchdogFeed(void);                /* reloads the bootloader's watchdog (1.
 void StageGood(void);                   /* marks the runtime slot that is running as good, once */
 int  StageGetc(void);                   /* the next byte from the bootloader's ring, or -1 */
 void StageRelease(void);
+void StageFrame(void);                  /* a frame the UART service left for the runtime, but RN and EX (the caller's): a settings' frame applied and answered
+                                           (settings_set.c), any other answered ?? */
 void StageNote(void);                   /* one line: why the board reset, the bootloader's build, the runtime slots' states (for the log a user reads from the Amiga) */                /* the bytes the UART service holds as a possible frame, into the ring (an XMODEM receiver whose line went quiet) */
 
 #endif

@@ -58,49 +58,10 @@ void GPSetPhase(uint8_t table) { gpak_write_reg(gp_i2c, ASN_REG_PHASE, table); }
 void GPUseImage(int noswap) {
     const uint8_t* img = noswap ? asn_image_noswap : asn_image;
 
-    if (img == gp_image) return;                                    /* already in the registers (DetectGP, GPPowerTest and GPReloadImage write gp_image) */
+    if (img == gp_image) return;                                    /* already in the registers (DetectGP and GPReloadImage write gp_image) */
     gp_image = img;
     (void)GPWriteImage(gp_i2c, gp_image, 1);
     if (gp_asn_on) GPEnableASn();
-}
-
-static int GPReadBlock(uint8_t slave, uint8_t* b) {
-    uint8_t o;
-    int off;
-
-    for (off = 0; off < GP_DESIGN; off += 8) {
-        o = (uint8_t)off;
-        if (!I2C0ReadCmd(slave, &o, 1, b + off, 8)) return 0;
-    }
-    return 1;
-}
-
-/* The board kind from the GreenPAK's supply: a v0.8 or later powers it from ball M1, so a 1 ms dip (GPSupplyDip) makes it load its NVM again, and every register
-   that our design sets differently from the NVM goes back to the NVM's value; a v0.6 has nothing on M1 and keeps them all. The chip answers I2C during the dip either
-   way (its inputs hold it up through their protection diodes), so only the read-back tells; after a reload it is silent for ~1.5 ms. The design is written again
-   afterwards. Returns 1 (the board powers the GreenPAK: a byte-swapper board), 0 (it does not: straight), -1 (no answer: no GreenPAK, an I2C failure, nothing
-   to compare because the registers hold what the NVM holds, or a mixed result). About 0.1 s at 100 kHz. */
-int GPPowerTest(void) {
-    static uint8_t before[GP_DESIGN], nvm[GP_DESIGN], after[GP_DESIGN];
-    uint8_t regs = (uint8_t)(gp_i2c << 3), nvm_block = (uint8_t)((gp_i2c << 3) | GP_NVM_BLOCK);
-    int a, differ = 0, back = 0, kept = 0, ms, ok;
-
-    if (!gp_found || !GPReadBlock(regs, before) || !GPReadBlock(nvm_block, nvm)) return -1;
-    for (a = 0; a < GP_DESIGN; a++) if ((a < 0x74 || a >= 0x80) && before[a] != nvm[a]) differ++;
-    if (!differ) return -1;
-    GPSupplyDip(1);
-    for (ms = 0; ms < 50 && !I2C0Probe(nvm_block); ms++) WaitMSDMTimer(1);
-    WaitMSDMTimer(2);
-    ok = GPReadBlock(regs, after);
-    for (a = 0; ok && a < GP_DESIGN; a++) {
-        if (!(a < 0x74 || a >= 0x80) || before[a] == nvm[a]) continue;
-        if (after[a] == nvm[a]) back++;
-        else if (after[a] == before[a]) kept++;
-    }
-    (void)GPWriteImage(gp_i2c, gp_image, 1);
-    if (gp_asn_on) GPEnableASn();
-    info("GreenPAK supply test: a 1 ms dip put %d of %d registers back to the NVM's values, %d kept\n", back, differ, kept);
-    return !ok ? -1 : back == differ ? 1 : kept == differ ? 0 : -1;
 }
 
 int DetectGP(void) {

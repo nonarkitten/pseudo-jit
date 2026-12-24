@@ -145,7 +145,7 @@ a8-test: toolchain-check $(patsubst %,$(A8DIR)/%.elf,$(A8_TESTS))
 # then bootloader/makefile.   docs/getting-started.md says where to get pru-gcc.
 BL ?= asn
 # the release, in the boot banners
-BL_VERSION ?= 1.1.1
+BL_VERSION ?= 1.1.4
 # the interface version between the runtime and PJIT (bootloader/inc/stage.h): a runtime's slot header names its own, a PJIT slot's the one it needs
 RT_IFACE := $(shell sed -n 's/^\#define RT_IFACE *\([0-9]*\)u.*/\1/p' bootloader/inc/stage.h)
 BL_DEFS_asn =

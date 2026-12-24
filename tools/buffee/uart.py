@@ -64,7 +64,11 @@ class _Stream:
 def xmodem_send(s, data, retry=16, timeout=30):
     """Sends `data` (bytes) over the open serial port `s` as XMODEM with 128-byte blocks (CRC when the
     receiver asks for it, which the boot ROM and the bootloader do).  True when everything was acknowledged.
+    Data holding the bootloader's frame key is refused: the UART service would act on a frame inside it.
     """
+    if b"BUF![" in data:
+        print("the data holds the frame key BUF![ (at offset %d): not sent" % data.index(b"BUF!["), flush=True)
+        return False
 
     def getc(n, timeout=1):
         s.timeout = timeout
@@ -81,11 +85,11 @@ FRAME_KEY = b"BUF!"
 
 
 def frame(s, cmd, wait=3.0):
-    """Sends the frame for `cmd` (two characters) and returns everything read until its answer line (OK / AGAIN / ??), or None
-    if none came within `wait` seconds. `ST` returns the status line."""
+    """Sends the frame for `cmd` (two characters) and returns everything read until its answer line (OK / AGAIN / FAIL / ??, and what
+    follows on that line), or None if none came within `wait` seconds. `ST` returns the status line."""
     s.write(FRAME_KEY + b"[" + cmd.encode() + b"]")
     buf, t = "", time.time()
-    want = re.compile(r"(?:OK|AGAIN|\?\?) %s\r?\n|ST stage=[^\n]*\n" % re.escape(cmd))
+    want = re.compile(r"(?:OK|AGAIN|FAIL|\?\?) %s\b[^\n]*\n|ST stage=[^\n]*\n" % re.escape(cmd))
     while time.time() - t < wait:
         buf += s.read(4096).decode("latin1")
         if want.search(buf):

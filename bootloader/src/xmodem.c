@@ -147,6 +147,7 @@ uint32_t LoadXMODEM(uint32_t start) {
 
     printf("Beginning XMODEM-1K");
     while(retries--) {
+        if (len == 0 && trychar == 'C') StageFrame();      /* nothing come yet: a settings' frame is answered meanwhile */
         UART0Write(trychar);
 
         switch(readchar(1000)) {

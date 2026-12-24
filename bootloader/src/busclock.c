@@ -12,11 +12,10 @@
 
 #define PRU_WINDOWS 8
 #define E_DIVIDER   10
-#define TERM_AT     8               /* PRU_TERMn is asserted when the E counter is this (6800 cycles): 5-9 read reliably, but a write needs its data and CS to last until E falls, which only 8 gives */
 #define NSYSTEMS    (int)(sizeof systems / sizeof systems[0])
 
-/* The PRU's shared RAM: [0] the E divider the ARM asks for (non-zero ends the measurement), [1] the divider the PRU runs with, [3] the E count at which PRU_TERMn is
-   asserted, [6] the windows measured, [8 + 2i] / [9 + 2i] the cumulative CLK7 edges and PRU cycles at the end of window i. */
+/* The PRU's shared RAM: [0] the E divider the ARM asks for (non-zero ends the measurement), [1] the divider the PRU runs with, [3] the E count at which the PRU asserts
+   PRU_TERMn (its own constant), [6] the windows measured, [8 + 2i] / [9 + 2i] the cumulative CLK7 edges and PRU cycles at the end of window i. */
 static volatile uint32_t* const smem = (volatile uint32_t*)0x4A310000;
 
 /* Hosts by bus clock. The clock alone cannot tell a CDTV or a MiniMig from an A500 of the same video standard. */
@@ -83,6 +82,8 @@ int HostIsAmiga(void) {
 #define CLOCK_WAIT_S  10.0
 #define STEADY_PPM    2000
 
+static int edges_seen;                                              /* the PRU finished a window at least once: some clock came */
+
 static double SteadyBusClockKHz(double t0) {
     double kHz;
     int spread, tries = 0;
@@ -92,6 +93,7 @@ static double SteadyBusClockKHz(double t0) {
             WatchdogFeed();
             if (ReadDMTimerSeconds() - t0 > CLOCK_WAIT_S) { printf("No steady bus clock after %d s\n", (int)CLOCK_WAIT_S); return 0.0; }
         }
+        edges_seen = 1;
         kHz = PRUClockKHz(PRU_WINDOWS);
         spread = PRUClockSpreadPPM();
         if (kHz >= 5000.0 && kHz <= 16000.0 && spread >= 0 && spread < STEADY_PPM) {
@@ -117,6 +119,7 @@ double BusClockMHz(int full) {
         info("Bus clock set to %0.3f MHz\n", kHz * 0.001);
     } else {
         while (smem[6] == 0 && ReadDMTimerSeconds() - t0 < 0.1) ;
+        edges_seen = smem[6] != 0;
         if (smem[6] == 0) {
             printf("No bus clock from the host yet: waiting up to %d s\n", (int)CLOCK_WAIT_S);
             kHz = SteadyBusClockKHz(t0);
@@ -146,10 +149,13 @@ double BusClockMHz(int full) {
     return kHz * 0.001;
 }
 
+int BusClockNone(void) {
+    return settings.post_checkclk && !edges_seen;
+}
+
 void StartEClock(void) {
     int timeout;
 
-    smem[3] = TERM_AT;
     smem[0] = E_DIVIDER;
     for (timeout = 5; smem[1] == 0 && timeout--; ) WaitMSDMTimer(100);
     if (smem[1] == 0) printf("E clock not running (PRU hung?)\n");

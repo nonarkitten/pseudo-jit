@@ -28,6 +28,8 @@ def main():
     ap.add_argument("output")
     a = ap.parse_args()
     data = open(a.input, "rb").read()
+    if b"BUF![" in data:                    # the UART service's frame key: inside an image sent over XMODEM it would act as a frame (docs/buffee/BOOT_STAGES.md)
+        sys.exit("%s: holds the frame key BUF![ at offset %d: an image sent over the UART must not" % (a.input, data.index(b"BUF![")))
     open(a.output, "wb").write(slot(a.kind, data, a.iface, a.build))
 
 

@@ -1,14 +1,15 @@
 /* amiga_host.c -- runs an Amiga Shell program (an AmigaDOS executable) on the golden 68000 core (golden/mcl68k.c) with just enough of exec.library and dos.library for
  * the programs in amiga/, and with PJIT's control page at $F7F000 served by platform/buffee/control.c against a simulated flash and EEPROM (mock_board.c). The test of
  * the `buffee` command (tests/amiga/test_buffee.py) runs it once per command line, or several command lines on one copy of the program.
- *   amiga_host [-f flash.bin] [-e eeprom.bin] [-r rom.bin] [-d dir] [-V version] <program> [arguments...] [-- arguments...]
+ *   amiga_host [-f flash.bin] [-e eeprom.bin] [-r rom.bin] [-d dir] [-V version] [-F XY]... <program> [arguments...] [-- arguments...]
  *   amiga_host [...] -R resident.bin [arguments...] [-- arguments...]
  * -f / -e: the simulated flash (16 MB) and EEPROM (32 KB), read at the start (if the file exists) and written at the end; -r: the "Amiga's own ROM" for COPYROM;
  * -d: the directory that file names in the program's arguments are relative to (a device name such as DF0: is dropped). The program's output goes to stdout; the
  * board's console (what PJIT prints on the UART) to stderr. -R instead of a program: the resident command's RomTag (amiga/buffee/resident.S) at its address, its init run
  * as Kickstart runs it once dos.library is up, then the command it added to the resident list run with the arguments. Each `--` starts another run of the same copy, as a
  * Shell runs a resident command again or a program whose memory is not reloaded; each run's return code goes to stderr as "[rc n]". -V: dos.library's version (40,
- * Kickstart 3.1; 34 is Kickstart 1.3, which has no ReadArgs); -X: exec's (40; 37 is Kickstart 2.04 and 2.05). ReadArgs takes /K, /S and /N keywords as dos 36's does; FreeMem fails the run for a block that is not
+ * Kickstart 3.1; 34 is Kickstart 1.3, which has no ReadArgs); -X: exec's (40; 37 is Kickstart 2.04 and 2.05). -F XY: a frame of the UART service's (BUF![XY]) served as PJIT serves it from its heartbeat
+ * (control.c's ctl_frame), its answer on the console, before the program runs; several in turn. ReadArgs takes /K, /S and /N keywords as dos 36's does; FreeMem fails the run for a block that is not
  * allocated (a block freed twice). Exit status: the last run's return code, or 100 + n for a failure of the harness.
  *
  * Copyright (c) 2026 the Buffee Project - http://www.buffee.ca
@@ -270,14 +271,16 @@ static void hook(void)
     mc68k_pc = rd32(sp()); set_sp(sp() + 4);                          /* RTS */
 }
 
+void ctl_frame(uint16_t cmd);
+
 int main(int argc, char **argv)
 {
     const char *flash = 0, *eeprom = 0, *rom = 0;
     static char lines[16][1024];
     int i = 1;
 
-    const char *resident = 0;
-    int tag_listed = -1;                                               /* -T 1: exec's list holds the tag (default with -R), -T 0: it does not */
+    const char *resident = 0, *frames[16];
+    int tag_listed = -1, nframes = 0;                                  /* -F XY: a frame of the UART service's, served as PJIT serves it, before the program runs */                                               /* -T 1: exec's list holds the tag (default with -R), -T 0: it does not */
     for (; i < argc - 1 && argv[i][0] == '-'; i += 2) {
         if (!strcmp(argv[i], "-f")) flash = argv[i + 1];
         else if (!strcmp(argv[i], "-e")) eeprom = argv[i + 1];
@@ -289,9 +292,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-U")) { uc_forced = 1; uc_value = (uint32_t)atoi(argv[i + 1]); }
         else if (!strcmp(argv[i], "-V")) dos_version = atoi(argv[i + 1]);
         else if (!strcmp(argv[i], "-X")) exec_version = atoi(argv[i + 1]);
+        else if (!strcmp(argv[i], "-F") && nframes < 16) frames[nframes++] = argv[i + 1];
         else break;
     }
-    if (!resident && i >= argc) { fprintf(stderr, "usage: amiga_host [-f flash] [-e eeprom] [-r rom] [-d dir] [-T 0|1] [-N 1] [-U n] [-V n] [-X n] <program> | -R <resident.bin> [arguments...] [-- arguments...]\n"); return 100; }
+    if (!resident && i >= argc) { fprintf(stderr, "usage: amiga_host [-f flash] [-e eeprom] [-r rom] [-d dir] [-T 0|1] [-N 1] [-U n] [-V n] [-X n] [-F XY]... <program> | -R <resident.bin> [arguments...] [-- arguments...]\n"); return 100; }
     const char *program = resident ? 0 : argv[i++];
     for (int k = i; k < argc && nruns < 16; k++) {                    /* the command lines, -- between them */
         if (!strcmp(argv[k], "--")) { strcat(lines[nruns], "\n"); runs[nruns] = lines[nruns]; nruns++; continue; }
@@ -300,6 +304,7 @@ int main(int argc, char **argv)
     }
     strcat(lines[nruns], "\n"); runs[nruns] = lines[nruns]; nruns++;
     mock_board_load(flash, eeprom, rom);
+    for (int k = 0; k < nframes; k++) ctl_frame((uint16_t)(frames[k][0] << 8 | frames[k][1]));
     wr32(0, STACK_TOP); wr32(4, HUNK_AT);                             /* the reset vectors (the hook takes over before the first instruction) */
     for (unsigned lib = 0; lib < 2; lib++)                            /* the jump tables: JMP TRAP_AREA + lib * 0x1000 + offset, every 6 bytes below the base */
         for (unsigned off = 6; off <= 900; off += 6) { uint32_t at = (lib ? DOS_BASE : EXEC_BASE) - off; wr16(at, 0x4EF9); wr32(at + 2, TRAP_AREA + lib * 0x1000 + off); }

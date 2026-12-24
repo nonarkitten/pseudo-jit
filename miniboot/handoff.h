@@ -41,7 +41,7 @@ typedef struct {
     volatile unsigned window;    /* the window's virtual address in the running stage's mapping; 0 while the peripherals are at their physical addresses.
                                     A stage changes it with IRQs masked, in the same step as its mapping */
     volatile uint32_t irq_next;  /* the running stage's IRQ handler: every IRQ but the UART's goes there, as the exception left it (0: none) */
-    volatile uint32_t request;   /* a frame for the running stage (FRAME_CMD: RN, EX), 0 for none: the service sets it, the stage that acts on it clears it */
+    volatile uint32_t request;   /* a frame for the running stage (FRAME_CMD: RN, EX, the settings' frames), 0 for none: the service sets it (the newest wins), the stage that acts on it clears it */
     frame_t frame;               /* the service's frame parser: the bytes it holds as a possible frame (an XMODEM receiver releases them, IRQs masked) */
     volatile uint32_t head, tail; /* the receive ring: what came over the UART that is not part of a frame. The service writes ring[head], a stage reads
                                     ring[tail] and then advances tail (both count bytes; the index is the count modulo HANDOFF_RING) */

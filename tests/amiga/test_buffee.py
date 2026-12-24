@@ -36,8 +36,8 @@ def kickstart(size, version=(40, 63)):
 printed = []                                     # everything the command printed: checked for width and stray formats at the end
 
 
-def run(*args, rom=None, res=False, tag=None, nodos=False, uc=None, ver=None, execver=None):
-    cmd = [host, "-f", flash, "-e", eeprom, "-d", work] + (["-r", rom] if rom else []) + (["-V", str(ver)] if ver else []) + (["-X", str(execver)] if execver else []) + (["-T", str(tag)] if tag is not None else []) + (["-N", "1"] if nodos else []) + (["-U", str(uc)] if uc is not None else []) + (["-R", resident] if res else [prog]) + list(args)
+def run(*args, rom=None, res=False, tag=None, nodos=False, uc=None, ver=None, execver=None, frames=()):
+    cmd = [host, "-f", flash, "-e", eeprom, "-d", work] + [x for f in frames for x in ("-F", f)] + (["-r", rom] if rom else []) + (["-V", str(ver)] if ver else []) + (["-X", str(execver)] if execver else []) + (["-T", str(tag)] if tag is not None else []) + (["-N", "1"] if nodos else []) + (["-U", str(uc)] if uc is not None else []) + (["-R", resident] if res else [prog]) + list(args)
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     printed.append(p.stdout)
     return p.returncode, p.stdout, p.stderr
@@ -177,6 +177,51 @@ check("a save puts the settings on trial (the next boot tries them; PJIT's good 
 rc, out, err = run("FASTRAM=NONE", "NOREBOOT")
 rc2, out2, _ = run()
 check("FASTRAM=NONE clears it", "FASTRAM=NONE" in out2, out + out2)
+
+rc, out, err = run("FASTRAM=200000/8", "NOREBOOT")
+rc, out, err = run("FASTRAM=OFF", "NOREBOOT")
+rc2, out2, _ = run()
+check("FASTRAM=OFF keeps the list but gives none", "FASTRAM=OFF(200000/8)" in out2, out + out2)
+rc, out, err = run("FASTRAM=ON", "NOREBOOT")
+rc2, out2, _ = run()
+check("FASTRAM=ON gives the list again", "FASTRAM=200000/8\n" in out2, out + out2)
+rc, out, err = run("FASTRAM=NONE", "NOREBOOT")
+rc, out, err = run("FASTRAM=ON", "NOREBOOT")
+rc2, out2, _ = run()
+check("FASTRAM=ON with no list gives 8 MB at $200000", "FASTRAM=200000/8\n" in out2, out + out2)
+rc, out, err = run("FASTRAM=NONE", "NOREBOOT")
+
+print("the UART service's frames for the settings (as PJIT serves them)")
+def frames(*f):
+    rc, out, err = run("STATUS", frames=f)
+    return out, err
+out, err = frames("MC", "FE", "PX", "LP", "TF", "TN", "VB")
+check("MC FE PX LP TF TN VB: each answered OK and saved",
+      all(f"OK {f}:" in err for f in ("MC", "FE", "PX", "LP", "TF", "TN", "VB")) and "MAPROM=COPY" in out and "FASTRAM=200000/8\n" in out
+      and "PACE=0 CLOCK=300 VOLTAGE=1.10" in out and "REPORT=VERBOSE SELFTEST=FULL,NOBUS" in out, out + err)
+check("... on trial, as the command's settings are", "new settings on trial" in out, out)
+out, err = frames("MC")
+check("a frame that changes nothing says so", "OK MC: MapROM: a copy of the Amiga's ROM already" in err, err)
+out, err = frames("MF", "FD", "PC", "NP", "TS", "TB", "VQ")
+check("MF FD PC NP TS TB VQ: the other way",
+      "MAPROM=FLASH" in out and "FASTRAM=OFF(200000/8)" in out and "PACE=100 CLOCK=1000 VOLTAGE=1.35" in out and "REPORT=QUIET SELFTEST=SHORT,BUS" in out, out + err)
+out, err = frames("MX", "SE")
+check("SE shows the settings on one line",
+      re.search(r"OK SE MAPROM=OFF FASTRAM=OFF\(200000/8\) PACE=100 CLOCK=1000 VOLTAGE=1\.35 REPORT=QUIET SELFTEST=SHORT,BUS KIND=AUTO\n", err), err)
+out, err = frames("QQ")
+check("an unknown frame is answered ??", "?? QQ" in err, err)
+out, err = frames("DF")
+check("DF once only asks again", "AGAIN DF" in err and "MAPROM=OFF" in out and "FASTRAM=OFF(200000/8)" in out, out + err)
+out, err = frames("DF", "MC", "DF")
+check("DF, another frame, DF: still only asking", err.count("AGAIN DF") == 2 and "OK DF" not in err, err)
+out, err = frames("DF", "DF")
+check("DF twice: the defaults", "OK DF:" in err and "FASTRAM=NONE" in out and "MAPROM=OFF" in out, out + err)
+out, err = frames("KN", "SE")
+check("KN writes the board kind", "OK KN:" in err and "KIND=STRAIGHT" in err and open(eeprom, "rb").read()[0x100:0x106] == b"BKND\x01\xfe", err)
+out, err = frames("KS", "SE")
+check("KS", "KIND=SWAPPER" in err and open(eeprom, "rb").read()[0x100:0x106] == b"BKND\x00\xff", err)
+out, err = frames("KA", "SE")
+check("KA erases it", "KIND=AUTO" in err and open(eeprom, "rb").read()[0x100:0x108] == b"\xff" * 8, err)
 
 rc, out, err = run("FASTRAM=123456/8", "NOREBOOT")
 check("a region that is not 1 MB aligned is rejected", "rejected" in out, out)

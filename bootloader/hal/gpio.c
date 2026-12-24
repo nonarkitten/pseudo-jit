@@ -1,8 +1,7 @@
 /*
  * gpio.c -- the GPIO banks; the Amiga's RESET and HALT lines: driving them low, letting them go, and waiting until the host lets them go too; and the GreenPAK's supply.
  * RESET and HALT are open drain: the board only ever pulls them low or lets them float (the host's pull-ups and the pads' own raise them). Ball M1 (GPMC_ADVN_ALE, here
- * GPIO2_2) powers the GreenPAK (VDD and VDD2) on a v0.8 or later and is not connected on a v0.6: it is driven high from the start of the boot, and a short dip makes the
- * GreenPAK load its NVM again (GPPowerTest in hal/gpak.c).
+ * GPIO2_2) powers the GreenPAK (VDD and VDD2) on a v0.8 or later and is not connected on a v0.6: it is driven high from the start of the boot and never let go.
  *
  * Copyright (c) 2021-2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
@@ -61,17 +60,12 @@ void InitGPIO(void) {
     GPIO3_SYSCONFIG->BIT.IDLEMODE = 1; // no idle
 }
 
-/* Drives M1 high (high first: the pad's pull-up already holds it there, so the GreenPAK sees no dip). Until this, a v0.8's GreenPAK runs on that pull-up. */
+/* Drives M1 high (high first: the pad's pull-up already holds it there, so the GreenPAK sees no dip). The bootloader has driven it from its first instruction
+   (miniboot/hw.c, gp_supply_on); this is for a runtime started from the debugger, which no bootloader ran before. */
 void GPSupplyOn(void) {
     GPIO2_REG(G_SETDATAOUT) = GP_SUPPLY_BIT;
     GPIO2_REG(G_OE) &= ~GP_SUPPLY_BIT;
     config_mux(gp_supply_pin);
-}
-
-void GPSupplyDip(uint32_t ms) {
-    GPIO2_REG(G_CLEARDATAOUT) = GP_SUPPLY_BIT;
-    WaitMSDMTimer(ms);
-    GPIO2_REG(G_SETDATAOUT) = GP_SUPPLY_BIT;
 }
 
 void AssertReset(void) {

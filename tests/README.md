@@ -25,7 +25,7 @@ through the cache (`_dr`; the `_dr` file is three lines that define `PJIT_TEST_D
 
 * **single instructions and addressing modes** — `smoke_*_exec` (ALU, BCD, BTST, branches, calls, multiply/divide, MOVEP, supervisor mode, user traps, extension words, `smoke_ea_alu_*`, `smoke_xmodes_*`, `smoke_index*`, `smoke_alias_*`, `smoke_movem_*`), `smoke_div`, `smoke_exception_*`, `smoke_control_*`, `smoke_irq_*` (interrupts into loops, a loop linked across a 512-byte line among them);
 * **the generated tables** — `smoke_tables`, `smoke_ot`, `smoke_ext_audit*`;
-* **the caches** — `smoke_links`, `smoke_rts`, `smoke_gcall`, `smoke_pred`, `smoke_defer`, `smoke_fuse`, `smoke_bsrb`, `smoke_loops`, `smoke_bcache`, `smoke_blkfast_empty`, `smoke_evict_stress`, `smoke_fill_spill`, `smoke_fill_pad`, `smoke_lzt`, `smoke_x_lines`;
+* **the caches** — `smoke_links`, `smoke_rts`, `smoke_gcall`, `smoke_pred`, `smoke_defer`, `smoke_fuse`, `smoke_bsrb`, `smoke_loops`, `smoke_bcache`, `smoke_blkfast_empty`, `smoke_evict_stress`, `smoke_fill_spill`, `smoke_midword`, `smoke_fill_pad`, `smoke_lzt`, `smoke_x_lines`;
 * **whole programs** — `smoke_tinybasic` (a BASIC interpreter, `test_progs/tinybasic.c`, runs a program), `smoke_kernels` (C kernels), and, when their data is present, `smoke_kcmp` (the same C compiled for the 68000 and run natively on the ARM, compared), `smoke_corpus`, `smoke_doynax`;
 * **not in `make test`**: `smoke_dhrystone*`, `smoke_bogomips*`, `smoke_native_bogomips` (the programs the benchmarks build on), `smoke_dhrystone_trace`, `trace_tinybasic`, `hist_tinybasic` (write instruction traces and opcode histograms for `tools/study/`), `smoke_tiers` (one small program through every tier, for `tools/study/tiers.py`), `amiga_diff` + `amiga_hook` (the differential harness, `tools/amiga/`).
 
@@ -77,7 +77,7 @@ with the board in it; most print one summary line and a `PASS`/`FAIL`.
 | `buffee_speed`, `buffee_kspeed`, `buffee_bus` | throughput by access type; guest loops on the bus vs in host DRAM; a bus-cycle generator for logic-analyser captures |
 | `buffee_shotgun` | the payload of `tools/buffee/shotgun.py`: GreenPAK and GPMC edits applied live while a read/write test runs |
 | `buffee_gpreset` | whether the board can power-cycle its GreenPAK through ball M1 (a v0.8 can, a v0.6 cannot): registers against the NVM after M1 pulses |
-| `buffee_boardkind` | writes the bootloader's board-kind record in the EEPROM (`-DKIND=0` swapper, `1` straight), to test how a wrong record is caught |
+| `buffee_boardkind` | writes the bootloader's board-kind record in the EEPROM (`-DKIND=0` swapper, `1` straight), to test how a wrong record is caught, or to give a board its record |
 | `buffee_minimigcfg` | configures a MiniMig whose FPGA was loaded over JTAG (its ARM never does): the ARM's OSD command bytes through the core's CPU command register at `$DFF1F0`, then the boot ROM's "done" |
 | `buffee_mouse` | which game port the mouse moves: JOY0DAT, JOY1DAT, the fire buttons and POTGOR whenever one changes, for 15 s |
 | `buffee_ide` | a Gayle IDE port without Kickstart: the Gayle ID, IDENTIFY, sectors read singly (twice each) and as multi-sector commands, a checksum per sector to compare with the image |

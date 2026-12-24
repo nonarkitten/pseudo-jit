@@ -506,6 +506,7 @@ void ReadSPIBlock(uint32_t addr, void *buffer, uint8_t len);        // the runti
 void WriteSPIBlock(uint32_t addr, const void *buffer, uint8_t len);
 void ctl_hw_init(void);                                             // control_board.c: the SPI flash and the I2C bus set up for it
 int ctl_settings_good(void);                                        // control.c: the settings trial passed
+void ctl_frame(uint16_t cmd);                                       // control.c: a frame of the UART service's for the settings
 
 /* The runtime's log (bootloader/src/request.h, log_t), through the window: 'BLOG' and its address are the words at 0x402F0420 of the runtime's image. Every boot
    appends to it and a reset of the board keeps it, so the `buffee` command can show what happened (BFC_LOG). 0 when there is none. */
@@ -612,7 +613,8 @@ static void staged_good(void)
 }
 
 // The UART service's frames for PJIT (docs/buffee/BOOT_STAGES.md): EX prints the exit report and hands the CPU back (the runtime resets the board), RN hands it back
-// for a bundle over XMODEM (bbb_return works from any mode: guest code and bare-metal loops alike stop here).
+// for a bundle over XMODEM (bbb_return works from any mode: guest code and bare-metal loops alike stop here). Any other frame goes to control.c, which changes the
+// settings for the next boot (the guest stopped meanwhile, as at the control page) and answers it.
 #define RET_RUN  0x130u                                 // bootloader/src/payload.c
 #define RET_STOP 0x1B0u
 static void buffee_report(void);
@@ -620,8 +622,9 @@ static void staged_request(void)
 {
     uint32_t r = buffee_handoff ? buffee_handoff->request : 0;
 
-    if (r != ('E' << 8 | 'X') && r != ('R' << 8 | 'N')) return;
+    if (!r) return;
     buffee_handoff->request = 0;
+    if (r != ('E' << 8 | 'X') && r != ('R' << 8 | 'N')) { ctl_frame((uint16_t)r); return; }
     REG32(INTC_CONTROL) = 1; __asm__ volatile("dsb");  // (bbb_exit does not come back here to agree the next IRQ)
     staged_log("\n[BUFFEE] %s\n", r == ('E' << 8 | 'X') ? "EX: the exit report, then a reset" : "RN: back to the runtime for a bundle");
     bbb_exit(r == ('E' << 8 | 'X') ? RET_STOP : RET_RUN);

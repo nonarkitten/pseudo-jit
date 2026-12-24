@@ -3,11 +3,16 @@
 
     install.py [--boot miniboot.bin] [--runtime runtime.slot] [--pjit buffee_boot.slot] [--yes-erase] [--port P]
     install.py --all [--yes-erase]        the three, from build/firmware/ (or from the directory this script is in, as in the firmware zip)
+    install.py ... --set MC,FE,KN         then the settings' frames, in turn (frame.py lists them)
 
 How: the slots to fill are emptied with the UART service's frames (P2, P1, U2, U1; each resets the board), and every stage that then finds nothing to start
 waits for it over XMODEM, which this script answers. A new bootloader takes BX (the bootloader erased): the AM335x ROM then waits for one over its UART boot
 ('CCC'), the bootloader it is sent finds an empty flash and writes itself there. A board that is already at the ROM's 'CCC' (new, or after BX) needs no
 frame. Emptying a slot that holds an image needs --yes-erase. Flash writes on Renee's boards need her go.
+
+A board in a programming jig, with power and no Amiga, takes all three the same way: with no clock from a host the runtime makes a bench boot, which asks for
+PJIT when the flash has none and then waits for frames, writing nothing to the EEPROM (the first boot in an Amiga stays a first boot). It waits up to 10 s for a
+late clock first.
 """
 import argparse
 import os
@@ -25,13 +30,17 @@ ap.add_argument("--runtime", help="the runtime's slot image (make runtime-slot: 
 ap.add_argument("--pjit", help="a PJIT bundle's slot image (make firmware: build/firmware/buffee_boot.slot)")
 ap.add_argument("--all", action="store_true", help="the three from build/firmware/ or from this script's directory")
 ap.add_argument("--yes-erase", action="store_true", help="allow emptying slots (and the bootloader) that hold an image")
+ap.add_argument("--set", help="settings' frames to send at the end, comma separated (MC,FE,KN: frame.py lists them)")
 add_port_argument(ap)
 a = ap.parse_args()
 if a.all:
     d = here if os.path.exists(os.path.join(here, "miniboot.bin")) else "build/firmware"
     a.boot, a.runtime, a.pjit = (os.path.join(d, f) for f in ("miniboot.bin", "runtime.slot", "buffee_boot.slot"))
-if not (a.boot or a.runtime or a.pjit):
-    ap.error("nothing to install: --boot, --runtime, --pjit or --all")
+if not (a.boot or a.runtime or a.pjit or a.set):
+    ap.error("nothing to install: --boot, --runtime, --pjit, --all or --set")
+frames = [f.strip().upper() for f in a.set.split(",") if f.strip()] if a.set else []
+if any(len(f) != 2 or f in ("ST", "RS", "P1", "P2", "U1", "U2", "BX", "XX", "RN", "EX") for f in frames):
+    ap.error("--set takes the settings' frames only (frame.py lists them)")
 files = {k: open(v, "rb").read() for k, v in (("boot", a.boot), ("runtime", a.runtime), ("pjit", a.pjit)) if v}
 for k, magic in (("runtime", b"PJRT"), ("pjit", b"PJJT")):
     if k in files and files[k][:4] != magic:
@@ -133,8 +142,20 @@ if "runtime" in files:
     send("runtime", r"no runtime: waiting for slot 1", r"runtime 1 written|runtime 1 not written")
 if "pjit" in files:
     send("pjit", r"no PJIT: waiting for slot 1", r"PJIT 1 written|PJIT 1 not written")
-if con.expect(r"Starting PJIT", 90) is None:
-    sys.exit("\nPJIT did not start")
+if files:
+    r = con.expect(r"Starting PJIT|Bench boot: [^\n]*", 90)
+    if r is None:
+        sys.exit("\nPJIT did not start")
+    if "Bench boot: the DDR or the flash failed" in r:
+        sys.exit("\nthe board failed its checks of the DDR or the flash")
 con.pump(2)
+for f in frames:
+    for _ in range(2 if f == "DF" else 1):
+        s.write(b"BUF![" + f.encode() + b"]")
+        r = con.expect(r"(?:OK|AGAIN|FAIL|\?\?) " + f + r"\b[^\n]*", 5)
+        if r is None:
+            sys.exit("\nno answer to %s (a runtime or PJIT older than 1.1.3 answers no settings)" % f)
+    if not r.startswith("OK"):
+        sys.exit("\n%s: %s" % (f, r.strip()))
 st = status(s)
 print("\nstatus: %s" % (" ".join("%s=%s" % kv for kv in st.items()) if st else "no answer"))

@@ -14,6 +14,8 @@
 #include "stage.h"
 #include "flash.h"
 #include "request.h"
+#include "main.h"
+#include "settings_set.h"
 
 #define R32(a)          (*(volatile uint32_t*)(a))
 #define WDT1            0x44E35000u
@@ -107,4 +109,12 @@ int StageGetc(void) {
     c = stage_ho->ring[t & (HANDOFF_RING - 1)];
     stage_ho->tail = t + 1;
     return c;
+}
+
+void StageFrame(void) {
+    uint32_t r = stage_ho ? stage_ho->request : 0;
+
+    if (!r || r == FRAME_CMD('R', 'N') || r == FRAME_CMD('E', 'X')) return;
+    stage_ho->request = 0;
+    if (!SettingsFrame((uint16_t)r, boot.eeprom != CFG_NO_EEPROM)) printf("?? %c%c\n", (char)(r >> 8), (char)r);
 }
