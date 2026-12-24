@@ -16,6 +16,7 @@ static void ShowRegions(void) {
     int k;
 
     if (!settings.mem_region[0].size_log2) { printf("none"); return; }
+    if (settings.boot_flags & BOOT_FASTOFF) printf("off: ");
     for (k = 0; k < MAX_REGIONS && settings.mem_region[k].size_log2; k++) {
         f = settings.mem_region[k].flags;
         printf("%s%lX/%lu%s%s%s", k ? "," : "", (unsigned long)settings.mem_region[k].base_mb << 20, (unsigned long)(1ul << (settings.mem_region[k].size_log2 - 20)),
@@ -31,7 +32,7 @@ void SettingsShow(void) {
     printf(" 2. MapROM address      %06lX\n", (unsigned long)base);
     printf(" 3. MapROM size         %lu KB\n", (unsigned long)(size >> 10));
     printf(" 4. Fast RAM            "); ShowRegions();
-    printf("  BASE/MB,... e.g. 200000/8, or 0 for none; after MB: B on the Amiga bus, I interpret only, F unpaced\n");
+    printf("  BASE/MB,... e.g. 200000/8, or 0 for none; after MB: B on the Amiga bus, I interpret only, F unpaced; off, on\n");
     printf(" 5. Pace                %u %%  of an MC68000 at the host's bus clock, for code in chip RAM; 0: off\n", (unsigned)settings.pace);
     if (settings.post_checkclk) printf(" 6. Bus clock           measured (%0.3f MHz)  0: measure at every boot, or the clock in MHz\n", settings.kHz * 0.001);
     else                        printf(" 6. Bus clock           %0.3f MHz  0: measure at every boot, or the clock in MHz\n", settings.kHz * 0.001);

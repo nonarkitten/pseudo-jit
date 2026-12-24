@@ -109,7 +109,7 @@ int StageROM(void) {
     FlashROMOnce();
     src = rom_fallback ? MAPROM_OFF : c->maprom_src;
     bootinfo_t bi = { BOOTINFO_MAGIC, c->maprom_base_64k, (uint8_t)src, c->maprom_size_log2, c->ram_mode,
-                      c->boot_flags | BOOT_24BIT | (amiga_lanes == LANES_STRAIGHT ? BOOT_NOSWAP : 0) | (console_verbose ? BOOT_VERBOSE : 0) |
+                      (c->boot_flags & ~BOOT_FASTOFF) | BOOT_24BIT | (amiga_lanes == LANES_STRAIGHT ? BOOT_NOSWAP : 0) | (console_verbose ? BOOT_VERBOSE : 0) |
                       (pjit_slots.booted == SLOT_NONE ? BOOT_RAMRUN : 0), 0, c->pace, 0 };
     uint32_t base = (uint32_t)c->maprom_base_64k << 16, size = 1u << c->maprom_size_log2;
     uint32_t *sect = (uint32_t*)MAPROM_STAGE, i;
@@ -120,7 +120,9 @@ int StageROM(void) {
     bi.pjit_slot = pjit_slots.booted; bi.slot_state[0] = pjit_slots.state[0]; bi.slot_state[1] = pjit_slots.state[1]; bi.req_version = REQ_VERSION;
     bi.slot_seq[0] = pjit_slots.seq[0]; bi.slot_seq[1] = pjit_slots.seq[1];
     bi.handoff = (uint32_t)stage_ho;
-    for (k = 0; k < 4; k++) { bi.region[k].base_mb = c->mem_region[k].base_mb; bi.region[k].size_log2 = c->mem_region[k].size_log2; bi.region[k].flags = c->mem_region[k].flags; }
+    for (k = 0; k < 4 && !(c->boot_flags & BOOT_FASTOFF); k++) {                  /* (fast RAM off: none, bi's regions stay zero) */
+        bi.region[k].base_mb = c->mem_region[k].base_mb; bi.region[k].size_log2 = c->mem_region[k].size_log2; bi.region[k].flags = c->mem_region[k].flags;
+    }
     if (src == MAPROM_FLASH) {
         bi.rom_size = rom_preloaded;
         rom_preloaded = 0;

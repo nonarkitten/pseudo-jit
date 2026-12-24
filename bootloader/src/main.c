@@ -7,6 +7,10 @@
  * A first boot (the EEPROM had no settings, or the settings asked for it) runs the full self-test and prints the whole report; the first boot that passes switches
  * both off and saves that. Later boots run the short test and print one line.
  *
+ * A board with no clock from a host is on a bench (a programming jig): it gets only what it needs to take its images. The DDR's and the flash's checks, PJIT over
+ * XMODEM when the flash has none, and the UART service's frames; no full test, no Amiga, and nothing written to the EEPROM, so the first boot in an Amiga is
+ * still the first boot.
+ *
  * Copyright (c) 2020-2026 Renee Cousins, the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
  */
@@ -79,11 +83,12 @@ static void Idle(void) {
         WatchdogFeed();
         if (stage_ho && stage_ho->request == FRAME_CMD('R', 'N')) PJITRunOnce();
         if (stage_ho && stage_ho->request == FRAME_CMD('E', 'X')) { UART0Flush(); Reset(); }
+        StageFrame();
     }
 }
 
 int main(void) {
-    int first, full, ready, looked, pjit, good, jtag = jtag_entry[0] == JTAG_MAGIC;
+    int first, full, ready, looked, pjit, good, bench = 0, tried = 0, store_ok, jtag = jtag_entry[0] == JTAG_MAGIC;
 
     StageStart();
     if (console_log.magic != LOG_MAGIC || console_log.size != LOG_SIZE) console_log.head = 0;     /* (after a reset of the board the log goes on: dmesg) */
@@ -107,6 +112,7 @@ int main(void) {
             SaveConfigEEPROM();
         } else {
             settings.trial_tried = 1;
+            tried = 1;
             SaveConfigEEPROM();
             printf("settings: on trial (new)\n");
         }
@@ -132,7 +138,9 @@ int main(void) {
        host's 4 clocks (GPMCUnits). Every other L3F tried on an A500+ (the PLL set for the host, 198.6-199.3 MHz; 222 MHz through M4; docs/HISTORY.md) made the Kickstart's
        start hang in a bus access on a third to three quarters of the boots, against about 1 in 40 at 200 MHz. The switches below set them again for the tests. */
     boot.bus_mhz = BusClockMHz(full);
-    if (boot.bus_mhz == 0.0) Fail("bus clock");
+    bench = boot.bus_mhz == 0.0 && !jtag && BusClockNone();
+    if (bench) printf("No clock from a host: a bench boot (the flash's images only; the first boot in an Amiga runs the full self-test)\n");
+    else if (boot.bus_mhz == 0.0) Fail("bus clock");
     else {
         info("Hello %s!\n", HostName());
 #if defined(CORE_M4)                                            /* -DCORE_M4=9: L3F = 2000 / CORE_M4 MHz, the divider changed on the fly with the DPLL locked */
@@ -157,8 +165,9 @@ int main(void) {
     }
 
     InitDDR();
-    if (DDRLineTest()) Fail("DDR");
-    if (FlashIDTest()) Fail("SPI flash");
+    store_ok = 1;
+    if (DDRLineTest()) { Fail("DDR"); store_ok = 0; }
+    if (FlashIDTest()) { Fail("SPI flash"); store_ok = 0; }
 
     StartEClock();
     boot.bus = boot.greenpak && boot.bus_mhz != 0.0;            /* without the GreenPAK or the clock no bus cycle ends (nothing releases WAIT): the Amiga stays in reset */
@@ -167,14 +176,15 @@ int main(void) {
         ReleaseReset();                                         /* the GreenPAK image, the PRU (E clock) and the bus pads are up: the Amiga's reset ends (its CIAs take writes ~200 ms later) */
     } else if (boot.greenpak) ReleaseReset();                   /* no usable clock: the bus stays off, but the host is not held in reset while the board waits (a MiniMig's controller gives up) */
     InitMMU();
-    if (full && boot.post == POST_OK && DDRFullTest() == POST_FAILED) Fail("DDR");
+    if (full && !bench && boot.post == POST_OK && DDRFullTest() == POST_FAILED) Fail("DDR");
 
     /* PJIT and a ROM image from the flash are loaded while the host still holds RESET (an Amiga's own power-on reset lasts 200-300 ms) and its chipset then ignores
        writes for about 200 ms: neither uses the Amiga's bus. A ROM copied through the bus waits for the calibration; the boot information, which carries the result of
        the data lines' check, is written once the host lets go. */
-    looked = boot.post == POST_OK && !jtag;                     /* the DDR and the flash passed: the flash's PJIT slots are searched */
+    looked = store_ok && boot.post == POST_OK && !jtag;         /* the DDR and the flash passed, nothing else failed: the flash's PJIT slots are searched */
+    if (bench) looked = store_ok;                               /* (on a bench the GreenPAK does not matter) */
     pjit = looked && PJITLoad() == 0;
-    ready = pjit && PreloadROM() == 0;
+    ready = pjit && !bench && PreloadROM() == 0;
     if (boot.bus) WaitResetReleased(RESET_SETTLE_MS);          /* a host may hold RESET longer (a MiniMig loads its Kickstart first) */
     if (boot.bus) AmigaCheckLanes();                            /* before the first write to the Amiga: the Kickstart's word decides when nothing else did */
     if (ready && settings.maprom_src != MAPROM_RAM) ready = StageROM() == 0;
@@ -186,13 +196,18 @@ int main(void) {
 
     /* A boot that passed ends a first boot; the result decides the ARM's clock next time. The EEPROM is written only when something changed. */
     good = boot.post == POST_OK;
-    if (good && first) { settings.first_boot = 0; settings.boot_verbose = 0; settings.is_dirty = 1; }
-    if (settings.last_boot_good != good) { settings.last_boot_good = good; settings.is_dirty = 1; }
-    if (settings.is_dirty && boot.eeprom != CFG_NO_EEPROM && !jtag) SaveConfigEEPROM();     /* under the debugger only a request writes */
+    if (bench) {                                                /* nothing of this boot is the Amiga's: the EEPROM stays as it was (a trial started above is not counted) */
+        if (tried) { settings.trial_tried = 0; SaveConfigEEPROM(); }
+    } else {
+        if (good && first) { settings.first_boot = 0; settings.boot_verbose = 0; settings.is_dirty = 1; }
+        if (settings.last_boot_good != good) { settings.last_boot_good = good; settings.is_dirty = 1; }
+        if (settings.is_dirty && boot.eeprom != CFG_NO_EEPROM && !jtag) SaveConfigEEPROM();     /* under the debugger only a request writes */
+    }
     info("Boot took %0.3f s\n", ReadDMTimerSeconds());
 
     if (jtag) JTAGService();
     if (looked && !pjit) PJITFromXMODEM();                      /* nothing to start: asked for whatever the bus test found (neither the load nor the store uses the bus) */
+    if (bench) { printf("Bench boot: %s; waiting for frames\n", !store_ok ? "the DDR or the flash failed" : "the flash holds a runtime and PJIT"); Idle(); }
     if (boot.post != POST_OK) { printf("The self-test failed: stopped\n"); Idle(); }
     if (!ready) { printf("The ROM image could not be staged: stopped\n"); Idle(); }
     StageGood();

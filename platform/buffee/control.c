@@ -91,6 +91,7 @@ static void req_answer(uint32_t a, const req_t *r)
 /* ---- the settings ------------------------------------------------------------------------------------------------------------------ */
 static int settings_read, settings_ok;                                /* settings_ok: what LoadConfigEEPROM found (CFG_*), once settings_read */
 int SettingsApply(const char *spec);
+int SettingsFrame(uint16_t cmd, int eeprom);
 
 static void need_settings(void)
 {
@@ -107,11 +108,13 @@ static void show_regions(const config_t *c)
     int k;
 
     if (!c->mem_region[0].size_log2) { ctl_printf("NONE"); return; }
+    if (c->boot_flags & BOOT_FASTOFF) ctl_printf("OFF(");
     for (k = 0; k < 4 && c->mem_region[k].size_log2; k++) {
         uint8_t f = c->mem_region[k].flags;
         ctl_printf("%s%lX/%lu%s%s%s", k ? "," : "", (unsigned long)c->mem_region[k].base_mb << 20, (unsigned long)(1ul << (c->mem_region[k].size_log2 - 20)),
                    (f & 2) ? "B" : "", (f & 1) ? "I" : "", (f & 4) ? "F" : "");
     }
+    if (c->boot_flags & BOOT_FASTOFF) ctl_printf(")");
 }
 
 /* ---- the flash ----------------------------------------------------------------------------------------------------------------------- */
@@ -322,6 +325,14 @@ int ctl_settings_good(void)
     SaveConfigEEPROM();
     settings_read = 0;                                          /* (the next request reads them again) */
     return 1;
+}
+
+/* A frame of the UART service's that is not RN or EX (buffee.c, from the heartbeat): the settings' frames (settings_set.c), answered on the UART. */
+void ctl_frame(uint16_t cmd)
+{
+    need_settings();
+    reply_len = 0;                                              /* (the answer goes to the UART; no request is being served) */
+    if (!SettingsFrame(cmd, settings_ok != CFG_NO_EEPROM)) ctl_printf("?? %c%c\n", (char)(cmd >> 8), (char)cmd);
 }
 
 /* Serves the request block at guest address `a`. Called from the fault handler with the guest stopped at its write to the control page. */

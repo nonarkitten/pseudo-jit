@@ -85,11 +85,11 @@ FRAME_KEY = b"BUF!"
 
 
 def frame(s, cmd, wait=3.0):
-    """Sends the frame for `cmd` (two characters) and returns everything read until its answer line (OK / AGAIN / ??), or None
-    if none came within `wait` seconds. `ST` returns the status line."""
+    """Sends the frame for `cmd` (two characters) and returns everything read until its answer line (OK / AGAIN / FAIL / ??, and what
+    follows on that line), or None if none came within `wait` seconds. `ST` returns the status line."""
     s.write(FRAME_KEY + b"[" + cmd.encode() + b"]")
     buf, t = "", time.time()
-    want = re.compile(r"(?:OK|AGAIN|\?\?) %s\r?\n|ST stage=[^\n]*\n" % re.escape(cmd))
+    want = re.compile(r"(?:OK|AGAIN|FAIL|\?\?) %s\b[^\n]*\n|ST stage=[^\n]*\n" % re.escape(cmd))
     while time.time() - t < wait:
         buf += s.read(4096).decode("latin1")
         if want.search(buf):

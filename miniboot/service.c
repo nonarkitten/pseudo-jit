@@ -3,6 +3,7 @@
  * stage keeps, in whatever mapping that stage runs: the code is position-independent and reaches the registers through regs.h's IO(). Each byte goes
  * through the frame parser (frame.c); the bytes that are not part of a frame go into the handoff's ring, which the stages read. A command is acknowledged with
  * a line before it acts. Everything but the status line ends in a reset of the board, so a command may break whatever the interrupted code was doing with the flash.
+ * The frames it does not know itself go to the running stage through the handoff (the settings' frames among them), which answers them.
  *
  * Copyright (c) 2026 Renee Cousins, the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
@@ -94,6 +95,13 @@ static void act(uint16_t cmd) {
     board_reset();
 }
 
+/* The bootloader's own frames: ST, RS, the slots' erases, BX and XX (twice). Every other frame is for the running stage: the service leaves it in the handoff
+   (the newest wins) and the stage answers it, but for RN and EX, which the service answers as it hands them on. */
+static int own(uint16_t cmd) {
+    return cmd == FRAME_CMD('R', 'S') || cmd == FRAME_CMD('P', '1') || cmd == FRAME_CMD('P', '2') || cmd == FRAME_CMD('U', '1') || cmd == FRAME_CMD('U', '2') ||
+           cmd == FRAME_CMD('B', 'X') || cmd == FRAME_CMD('X', 'X');
+}
+
 static void command(uint16_t cmd) {
     char a = (char)(cmd >> 8), b = (char)cmd;
     int twice = cmd == FRAME_CMD('B', 'X') || cmd == FRAME_CMD('X', 'X');
@@ -102,18 +110,13 @@ static void command(uint16_t cmd) {
         status();
         return;
     }
-    if (cmd == FRAME_CMD('R', 'N') || cmd == FRAME_CMD('E', 'X')) { /* for the runtime or PJIT, which look at the handoff */
+    if (!own(cmd)) {
         if (handoff.stage == STAGE_BOOT) {
             uart_printf("?? %c%c\n", a, b);
             return;
         }
         handoff.request = cmd;
-        uart_printf("OK %c%c\n", a, b);
-        return;
-    }
-    if (!(cmd == FRAME_CMD('R', 'S') || cmd == FRAME_CMD('P', '1') || cmd == FRAME_CMD('P', '2') || cmd == FRAME_CMD('U', '1') ||
-          cmd == FRAME_CMD('U', '2') || twice)) {
-        uart_printf("?? %c%c\n", a, b);
+        if (cmd == FRAME_CMD('R', 'N') || cmd == FRAME_CMD('E', 'X')) uart_printf("OK %c%c\n", a, b);
         return;
     }
     if (twice && pending != cmd) { /* the first of two */

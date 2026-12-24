@@ -83,6 +83,8 @@ int HostIsAmiga(void) {
 #define CLOCK_WAIT_S  10.0
 #define STEADY_PPM    2000
 
+static int edges_seen;                                              /* the PRU finished a window at least once: some clock came */
+
 static double SteadyBusClockKHz(double t0) {
     double kHz;
     int spread, tries = 0;
@@ -92,6 +94,7 @@ static double SteadyBusClockKHz(double t0) {
             WatchdogFeed();
             if (ReadDMTimerSeconds() - t0 > CLOCK_WAIT_S) { printf("No steady bus clock after %d s\n", (int)CLOCK_WAIT_S); return 0.0; }
         }
+        edges_seen = 1;
         kHz = PRUClockKHz(PRU_WINDOWS);
         spread = PRUClockSpreadPPM();
         if (kHz >= 5000.0 && kHz <= 16000.0 && spread >= 0 && spread < STEADY_PPM) {
@@ -117,6 +120,7 @@ double BusClockMHz(int full) {
         info("Bus clock set to %0.3f MHz\n", kHz * 0.001);
     } else {
         while (smem[6] == 0 && ReadDMTimerSeconds() - t0 < 0.1) ;
+        edges_seen = smem[6] != 0;
         if (smem[6] == 0) {
             printf("No bus clock from the host yet: waiting up to %d s\n", (int)CLOCK_WAIT_S);
             kHz = SteadyBusClockKHz(t0);
@@ -144,6 +148,10 @@ double BusClockMHz(int full) {
         return 0.0;
     }
     return kHz * 0.001;
+}
+
+int BusClockNone(void) {
+    return settings.post_checkclk && !edges_seen;
 }
 
 void StartEClock(void) {
