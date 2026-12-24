@@ -77,7 +77,7 @@ with the board in it; most print one summary line and a `PASS`/`FAIL`.
 | `buffee_speed`, `buffee_kspeed`, `buffee_bus` | throughput by access type; guest loops on the bus vs in host DRAM; a bus-cycle generator for logic-analyser captures |
 | `buffee_shotgun` | the payload of `tools/buffee/shotgun.py`: GreenPAK and GPMC edits applied live while a read/write test runs |
 | `buffee_gpreset` | whether the board can power-cycle its GreenPAK through ball M1 (a v0.8 can, a v0.6 cannot): registers against the NVM after M1 pulses |
-| `buffee_boardkind` | writes the bootloader's board-kind record in the EEPROM (`-DKIND=0` swapper, `1` straight), to test how a wrong record is caught |
+| `buffee_boardkind` | writes the bootloader's board-kind record in the EEPROM (`-DKIND=0` swapper, `1` straight), to test how a wrong record is caught, or to give a board its record |
 | `buffee_minimigcfg` | configures a MiniMig whose FPGA was loaded over JTAG (its ARM never does): the ARM's OSD command bytes through the core's CPU command register at `$DFF1F0`, then the boot ROM's "done" |
 | `buffee_mouse` | which game port the mouse moves: JOY0DAT, JOY1DAT, the fire buttons and POTGOR whenever one changes, for 15 s |
 | `buffee_ide` | a Gayle IDE port without Kickstart: the Gayle ID, IDENTIFY, sectors read singly (twice each) and as multi-sector commands, a checksum per sector to compare with the image |

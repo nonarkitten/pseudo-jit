@@ -4,9 +4,9 @@
  * keeps its address; straight, the load sees the word as it is and a byte travels on the other lane, so it is written at address ^ 1 and the GreenPAK raises
  * the strobe of that lane (asn_image_noswap). Reads take the whole word, which needs no strobe choice.
  *
- * Which board this is (the board kind) is found once and kept in the EEPROM (LoadBoardKind, in its own record): at the first boot by the GreenPAK supply test
- * (GPPowerTest: a v0.8 or later powers the GreenPAK from ball M1, a v0.6 does not), before the bus runs and whatever the host. The Kickstart's JMP word, read once
- * the host lets RESET go, decides only when there is no answer yet, and questions the record only in an Amiga (by its clock) whose ROM reads the other way round.
+ * Which board this is (the board kind) comes from the EEPROM's record of it (LoadBoardKind) where there is one, before the bus runs and whatever the host. The
+ * Kickstart's JMP word, read once the host lets RESET go, decides for that boot when there is no record, or when the record is contradicted in an Amiga (by its
+ * clock) whose ROM reads the other way round. Nothing tests the GreenPAK's supply: switching it off with the Amiga on drives current into the GreenPAK's pins.
  *
  * Copyright (c) 2026 the Buffee Project - http://www.buffee.ca
  * Licensed under Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (see LICENSE).
@@ -27,7 +27,7 @@ int amiga_lanes = LANES_SWAPPER;
 int amiga_lanes_from = LANES_FROM_NONE;
 
 static const char* const lanes_name[] = { "through the byte swapper", "straight (no byte swapper): bytes swapped in software" };
-static const char* const lanes_from_name[] = { "assumed", "the board kind stored in the EEPROM", "the GreenPAK supply test", "the Kickstart ROM, this boot only" };
+static const char* const lanes_from_name[] = { "assumed", "the board kind stored in the EEPROM", "the Kickstart ROM, this boot only" };
 
 static inline uint16_t raw16(uint32_t a) { return *(volatile uint16_t*)(a & ~1u); }
 
@@ -124,27 +124,17 @@ static void UseLanes(int lanes, int from) {
     GPUseImage(lanes == LANES_STRAIGHT);
 }
 
-static int StoreKind(int kind) {                                /* not under the debugger, where only a request writes: the next boot from the flash stores it */
-    if (boot.eeprom == CFG_NO_EEPROM || jtag_entry[0] == JTAG_MAGIC || SaveBoardKind(kind)) return 0;
-    info("Board kind stored in the EEPROM\n");
-    return 1;
-}
-
 void AmigaFindLanes(void) {
-    int kind = LoadBoardKind(), p;
+    int kind = LoadBoardKind();
 
-    if (kind >= 0) UseLanes(kind, LANES_FROM_RECORD);
-    else if ((p = GPPowerTest()) >= 0) {
-        UseLanes(p ? LANES_SWAPPER : LANES_STRAIGHT, LANES_FROM_TEST);
-        StoreKind(amiga_lanes);
-    } else return;
+    if (kind < 0) return;
+    UseLanes(kind, LANES_FROM_RECORD);
     info("Data lines: %s (%s)\n", lanes_name[amiga_lanes], lanes_from_name[amiga_lanes_from]);
 }
 
-/* A record contradicted by an Amiga's own Kickstart makes the supply test run again, and its answer is stored. This boot follows the ROM, which shows how the lanes
-   behave in this machine; a test that still disagrees with the ROM leaves that disagreement on the console. */
+/* A record contradicted by an Amiga's own Kickstart stays as it is; this boot follows the ROM, which shows how the lanes behave in this machine. */
 void AmigaCheckLanes(void) {
-    int rom = RomLanes(), was = amiga_lanes, p;
+    int rom = RomLanes();
 
     if (amiga_lanes_from == LANES_FROM_NONE) {
         if (rom == LANES_UNKNOWN) { printf("Data lines: no board kind and no Kickstart ROM at $F80000 or $FC0000; assuming the byte swapper\n"); return; }
@@ -153,10 +143,7 @@ void AmigaCheckLanes(void) {
         return;
     }
     if (rom == LANES_UNKNOWN || rom == amiga_lanes || !HostIsAmiga()) return;
-    printf("Data lines: the Kickstart reads %s, the board kind says %s: the GreenPAK supply test again\n", lanes_name[rom], lanes_name[was]);
-    p = GPPowerTest();
-    if (p >= 0 && (p ? LANES_SWAPPER : LANES_STRAIGHT) != was) StoreKind(p ? LANES_SWAPPER : LANES_STRAIGHT);
-    if (p < 0 || (p ? LANES_SWAPPER : LANES_STRAIGHT) != rom) printf("Data lines: the supply test %s; this boot follows the ROM\n", p < 0 ? "cannot tell" : "agrees with the old record");
+    printf("Data lines: the Kickstart reads %s, the board kind says %s: this boot follows the ROM\n", lanes_name[rom], lanes_name[amiga_lanes]);
     UseLanes(rom, LANES_FROM_ROM);
 }
 

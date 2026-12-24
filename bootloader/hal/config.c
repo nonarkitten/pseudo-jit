@@ -14,7 +14,7 @@
 #define CONFIG_IDENT 0x704A4954u
 
 /* The board kind (whether the data lines go through the byte swapper) is a property of the board, not of the host or the settings: a record of its own, outside
-   config_t, so that the defaults, a bad settings CRC or a new settings layout never touch it. Written once (hal/amiga.c: the GreenPAK supply test), read at every boot. */
+   config_t, so that the defaults, a bad settings CRC or a new settings layout never touch it. Read at every boot; this firmware does not write it. */
 #define BOARD_REC_ADDR  0x0100u         /* 8-byte aligned: one page write on any part */
 #define BOARD_REC_MAGIC 0x444E4B42u     /* 'BKND' */
 typedef struct { uint32_t magic; uint8_t kind, check, unused[2]; } board_rec_t;
@@ -190,13 +190,3 @@ int WipeEEPROM(void) {
     return 0;
 }
 
-int SaveBoardKind(int kind) {
-    board_rec_t r = { BOARD_REC_MAGIC, (uint8_t)kind, (uint8_t)~kind, { 0, 0 } }, back;
-    uint8_t a[2] = { BOARD_REC_ADDR >> 8, BOARD_REC_ADDR & 0xFF };
-
-    if (!I2C0Probe(EEPROM_I2C)) return -1;
-    I2C0SendCmd(EEPROM_I2C, a, 2, (const uint8_t*)&r, sizeof r);
-    WaitMSDMTimer(10);
-    if (!I2C0ReadCmd(EEPROM_I2C, a, 2, (uint8_t*)&back, sizeof back) || memcmp(&back, &r, sizeof r)) { printf("Board kind: the EEPROM did not read back what was written\n"); return -1; }
-    return 0;
-}

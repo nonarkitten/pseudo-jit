@@ -1,7 +1,7 @@
 /// @file buffee_boardkind.c
 /// @brief Writes the board-kind record in the EEPROM (bootloader/hal/config.c: 8 bytes at $0100, 'BKND', the kind and its complement) with KIND (0 through the byte swapper,
-///        1 straight; build with -DKIND=n), to test the bootloader's board-kind rules: a record that an Amiga's Kickstart contradicts must make the GreenPAK supply test run
-///        again at the next boot, which stores the right kind. Prints `BOARDKIND written <kind>` or the I2C failure; touches nothing else.
+///        1 straight; build with -DKIND=n), to test the bootloader's board-kind rules (a record that an Amiga's Kickstart contradicts gives way to the ROM for that
+///        boot) or to give a board its record. Prints `BOARDKIND written <kind>` or the I2C failure; touches nothing else.
 #include <stdint.h>
 #include "pjit.h"
 #include "bbb.h"

@@ -85,7 +85,6 @@ extern int  SaveConfigEEPROM(void);         /* writes and reads back: 0 = verifi
 extern int  SaveConfigTrial(void);          /* a user's change: the settings that worked are kept aside, these saved on trial (docs/buffee/BOOT_STAGES.md): 0 = verified */
 extern int  LoadConfigPrevious(void);       /* the settings kept aside by the last SaveConfigTrial into `settings` (0), else the defaults (-1) */
 extern int  LoadBoardKind(void);            /* the board kind from its own EEPROM record: LANES_SWAPPER / LANES_STRAIGHT (amiga.h), -1 = none */
-extern int  SaveBoardKind(int kind);        /* writes the record and reads it back: 0 = verified */
 extern int  WipeEEPROM(void);               /* 0xFF over EEPROM_WIPE_BYTES (the settings and the board kind with them), read back: 0 = blank */
 #define EEPROM_WIPE_BYTES 0x1000u          /* the smallest part with two address bytes (24C32); the bootloader uses the first 0x108 */
 

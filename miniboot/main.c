@@ -88,6 +88,7 @@ int main(void) {
     slot_view_t v[2] = {{0}, {0}};
     int loaded;
 
+    gp_supply_on();
     wdt_start();
     timer_start();
     uart_init();

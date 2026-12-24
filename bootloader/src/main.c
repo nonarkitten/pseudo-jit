@@ -1,7 +1,8 @@
 /*
  * main.c -- the runtime, the staged boot's second stage (docs/buffee/BOOT_STAGES.md): bring the hardware up, run the self-test, start PJIT from its slot.
- * With no PJIT in the flash it waits for one over XMODEM-1K and resets; a failed self-test stops the boot, with the UART service still listening. Started
- * from a debugger it serves the JTAG installer's requests instead. docs/buffee/BOOT_SEQUENCE.md describes the steps.
+ * With no PJIT in the flash it waits for one over XMODEM-1K and resets, whatever the test of the lines to the Amiga found; a failed self-test then stops the
+ * boot, with the UART service still listening. Started from a debugger it serves the JTAG installer's requests instead. docs/buffee/BOOT_SEQUENCE.md
+ * describes the steps.
  *
  * A first boot (the EEPROM had no settings, or the settings asked for it) runs the full self-test and prints the whole report; the first boot that passes switches
  * both off and saves that. Later boots run the short test and print one line.
@@ -82,7 +83,7 @@ static void Idle(void) {
 }
 
 int main(void) {
-    int first, full, ready, pjit, good, jtag = jtag_entry[0] == JTAG_MAGIC;
+    int first, full, ready, looked, pjit, good, jtag = jtag_entry[0] == JTAG_MAGIC;
 
     StageStart();
     if (console_log.magic != LOG_MAGIC || console_log.size != LOG_SIZE) console_log.head = 0;     /* (after a reset of the board the log goes on: dmesg) */
@@ -123,7 +124,7 @@ int main(void) {
 
     boot.greenpak = DetectGP();
     if (!boot.greenpak) Fail("no GreenPAK");
-    else AmigaFindLanes();                                      /* the board kind: the EEPROM's record, or (first boot) the GreenPAK supply test; the right design before the bus runs */
+    else AmigaFindLanes();                                      /* the board kind from the EEPROM's record, if it has one: the right design before the bus runs */
     boot.pmic = DetectPMIC();                                   /* the ARM's clock: settings.dpll_mul MHz with the PMIC and a good last boot, 300 MHz otherwise */
     info("ARM at %d MHz\n", boot.pmic ? settings.dpll_mul : 300);
 
@@ -171,7 +172,8 @@ int main(void) {
     /* PJIT and a ROM image from the flash are loaded while the host still holds RESET (an Amiga's own power-on reset lasts 200-300 ms) and its chipset then ignores
        writes for about 200 ms: neither uses the Amiga's bus. A ROM copied through the bus waits for the calibration; the boot information, which carries the result of
        the data lines' check, is written once the host lets go. */
-    pjit = boot.post == POST_OK && !jtag && PJITLoad() == 0;
+    looked = boot.post == POST_OK && !jtag;                     /* the DDR and the flash passed: the flash's PJIT slots are searched */
+    pjit = looked && PJITLoad() == 0;
     ready = pjit && PreloadROM() == 0;
     if (boot.bus) WaitResetReleased(RESET_SETTLE_MS);          /* a host may hold RESET longer (a MiniMig loads its Kickstart first) */
     if (boot.bus) AmigaCheckLanes();                            /* before the first write to the Amiga: the Kickstart's word decides when nothing else did */
@@ -190,8 +192,8 @@ int main(void) {
     info("Boot took %0.3f s\n", ReadDMTimerSeconds());
 
     if (jtag) JTAGService();
+    if (looked && !pjit) PJITFromXMODEM();                      /* nothing to start: asked for whatever the bus test found (neither the load nor the store uses the bus) */
     if (boot.post != POST_OK) { printf("The self-test failed: stopped\n"); Idle(); }
-    if (!pjit) PJITFromXMODEM();
     if (!ready) { printf("The ROM image could not be staged: stopped\n"); Idle(); }
     StageGood();
     printf("Starting PJIT\n");

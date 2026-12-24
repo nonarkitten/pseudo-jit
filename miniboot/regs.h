@@ -30,6 +30,7 @@ extern unsigned IO_WINDOW_VAR;
 
 /* clocks */
 #define CM_PER_SPI0_CLKCTRL   REG(IO(CM_PRM) + 0x04C)
+#define CM_PER_GPIO2_CLKCTRL  REG(IO(CM_PRM) + 0x0B0)
 #define CM_WKUP_UART0_CLKCTRL REG(IO(CM_PRM) + 0x4B4)
 #define CM_WKUP_TIMER1_CLKCTRL REG(IO(CM_PRM) + 0x4C4)
 #define CLKCTRL_ENABLE        2u
@@ -55,6 +56,11 @@ extern unsigned IO_WINDOW_VAR;
 #define PAD_RXACTIVE          (1u << 5)
 #define PAD_PULLUP            (1u << 4)
 #define PAD_PULL_OFF          (1u << 3)
+
+/* GPIO2: bit 2 is ball M1 (GPMC_ADVN_ALE, its pad in GPIO mode with the pull-up from reset), the GreenPAK's supply on a v0.8 or later */
+#define GPIO2_OE         REG(IO(GPIO2) + 0x134)
+#define GPIO2_SETDATAOUT REG(IO(GPIO2) + 0x194)
+#define GP_SUPPLY        (1u << 2)
 
 /* UART0 (8-bit registers at word spacing) */
 #define UART0_BASE            IO(UART0)

@@ -9,6 +9,8 @@
 #include <stdarg.h>
 #include <stdint.h>
 
+void gp_supply_on(void); /* the GreenPAK's supply (ball M1) driven high, never turned off */
+
 void wdt_start(void);
 void wdt_feed(void);
 

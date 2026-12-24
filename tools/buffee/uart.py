@@ -64,7 +64,11 @@ class _Stream:
 def xmodem_send(s, data, retry=16, timeout=30):
     """Sends `data` (bytes) over the open serial port `s` as XMODEM with 128-byte blocks (CRC when the
     receiver asks for it, which the boot ROM and the bootloader do).  True when everything was acknowledged.
+    Data holding the bootloader's frame key is refused: the UART service would act on a frame inside it.
     """
+    if b"BUF![" in data:
+        print("the data holds the frame key BUF![ (at offset %d): not sent" % data.index(b"BUF!["), flush=True)
+        return False
 
     def getc(n, timeout=1):
         s.timeout = timeout

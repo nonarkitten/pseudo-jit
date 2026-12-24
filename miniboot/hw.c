@@ -254,6 +254,19 @@ void flash_erase(uint32_t addr, uint32_t len) {
     }
 }
 
+/* ---- the GreenPAK's supply ----
+   Ball M1 powers a v0.8's GreenPAK (it is not connected on a v0.6). A reset of the board tri-states it, and until it is driven the GreenPAK has only the pad's
+   pull-up, while the Amiga's lines, pulled up to 5 V, push current into its pins through their protection diodes: more than the 1 mA an input pin takes.
+   So it is the first thing the bootloader does, and nothing drives it low or lets it go again. Its level first, then the output: the pull-up already holds
+   it high. */
+
+void gp_supply_on(void) {
+    CM_PER_GPIO2_CLKCTRL = CLKCTRL_ENABLE;
+    while (CM_PER_GPIO2_CLKCTRL & CLKCTRL_IDLEST);
+    GPIO2_SETDATAOUT = GP_SUPPLY;
+    GPIO2_OE &= ~GP_SUPPLY;
+}
+
 /* ---- reset ---- */
 
 void board_reset(void) {
