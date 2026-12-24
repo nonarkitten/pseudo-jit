@@ -756,6 +756,39 @@ fill_fits:
 	mov	r1, #1
 	str	r1, [r5, #S_DONE]               @ this instruction starts at the entry slot
 1:
+	@ ---- a compare of a register with an immediate that may itself be an instruction, a compiler's skip: `beq X ; dc.w $0C40 ; X: moveq #-1,d0` falls through
+	@ as CMPI.W #$70FF,D0, which only sets flags, and branches to the MOVEQ (Kickstart 2.05 to 3.2 have them). Its words are entered both ways, so each slot must
+	@ be its own word's: the compare is interpreted, from its first slot, and the slots of its immediate stay as they are, cold or translated from there. An
+	@ immediate from $1000 to $EFFF, but for $Axxx, may be one: few that are numbers are among them. (Hot code runs in blocks, which are made for one entry.)
+	ldr	r3, [r5, #S_OP]
+	movw	r4, #0xFF38
+	and	r4, r3, r4
+	cmp	r4, #0x0C00                     @ CMPI #,Dn
+	beq	2f
+	movw	r4, #0xF03F
+	and	r4, r3, r4
+	movw	r1, #0xB03C
+	cmp	r4, r1                          @ CMP / CMPA #,Rn
+	bne	1f
+2:	ldr	r1, [r5, #S_N]
+	cmp	r1, #1
+	beq	1f                              @ (an illegal opcode of these patterns has no extension words)
+	ldrh	r1, [r2]
+	rev16	r1, r1
+	sub	r4, r1, #0x1000
+	cmp	r4, #0xE000
+	bhs	1f
+	lsr	r4, r1, #12
+	cmp	r4, #0xA
+	beq	1f
+	movw	r3, #VEC_INTERP
+	movt	r3, #0xEF00
+	str	r3, [r0]                        @ svc #VEC_INTERP
+	movw	r3, #0xF000
+	movt	r3, #0xE320
+	str	r3, [r0, #4]                    @ nop
+	b	fill_skip                       @ on to the next instruction
+1:
 	@ ---- calls, jumps and branches to a known address: JSR/JMP abs.L/abs.W, BSR.W. If the target can be linked
 	@ (see fill_link) the instruction becomes `push the return address ; b target` (JSR/BSR) or `b target`: a
 	@ direct branch, which the predictor handles, instead of the router's indirect one.
@@ -1934,7 +1967,7 @@ fill_overflow:
 	add	r1, r1, r3, lsl #DR_SLOT_SHIFT_
 	b	fill_placed
 
-fill_skip:                              @ an untranslatable instruction: leave its slots cold
+fill_skip:                              @ past an instruction whose slots stay as they are (a compare that may be a skip, but for its first)
 	ldr	r1, [r5, #S_N]
 	sub	r3, r1, #1
 	add	r2, r2, r3, lsl #1              @ past its extension words

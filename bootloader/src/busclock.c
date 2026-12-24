@@ -12,11 +12,10 @@
 
 #define PRU_WINDOWS 8
 #define E_DIVIDER   10
-#define TERM_AT     8               /* PRU_TERMn is asserted when the E counter is this (6800 cycles): 5-9 read reliably, but a write needs its data and CS to last until E falls, which only 8 gives */
 #define NSYSTEMS    (int)(sizeof systems / sizeof systems[0])
 
-/* The PRU's shared RAM: [0] the E divider the ARM asks for (non-zero ends the measurement), [1] the divider the PRU runs with, [3] the E count at which PRU_TERMn is
-   asserted, [6] the windows measured, [8 + 2i] / [9 + 2i] the cumulative CLK7 edges and PRU cycles at the end of window i. */
+/* The PRU's shared RAM: [0] the E divider the ARM asks for (non-zero ends the measurement), [1] the divider the PRU runs with, [3] the E count at which the PRU asserts
+   PRU_TERMn (its own constant), [6] the windows measured, [8 + 2i] / [9 + 2i] the cumulative CLK7 edges and PRU cycles at the end of window i. */
 static volatile uint32_t* const smem = (volatile uint32_t*)0x4A310000;
 
 /* Hosts by bus clock. The clock alone cannot tell a CDTV or a MiniMig from an A500 of the same video standard. */
@@ -157,7 +156,6 @@ int BusClockNone(void) {
 void StartEClock(void) {
     int timeout;
 
-    smem[3] = TERM_AT;
     smem[0] = E_DIVIDER;
     for (timeout = 5; smem[1] == 0 && timeout--; ) WaitMSDMTimer(100);
     if (smem[1] == 0) printf("E clock not running (PRU hung?)\n");

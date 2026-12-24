@@ -9,7 +9,7 @@
  *     Echoes CLK7 to the GreenPAK (r30 bit 6, 'PRU_CLK7E') with as little and as constant a delay as it can: the echo is the first instruction after the edge is seen, and the wait for
  *     an edge is a one-instruction loop (QBBC / QBBS on r31 bit 4), so the delay from the CLK7 pin to the echo pad is the PRU's input synchroniser + that loop's granularity + one instruction;
  *   - generates E (r30 bit 7, a ten clock divide, high for four);
- *   - 6800 cycles (VPA low: the CIA, autovector): VMA low (r30 bit 0) when the E counter is 2 at a rising edge, then PRU_TERMn low (r30 bit 13) at E counter TERM_AT; both are released as soon as VPAn is high.
+ *   - 6800 cycles (VPA low: the CIA, autovector): VMA low (r30 bit 0) when the E counter is 2 at a rising edge, then PRU_TERMn low (r30 bit 13) with the echo of the falling edge that ends count TERM_AT; both are released as soon as VPAn is high.
  * Why the loop is split in two copies: while no 6800 cycle is running (VMA and TERMn high, nearly always) the waits are the bare one-instruction loops, so the echo is as fast as it
  * gets; while one is running (VMA / TERMn low) the waits also poll VPAn for the release, a two-instruction loop (the echo of those few cycles is up to one instruction later).
  * Every SET / CLR of an r30 bit is one instruction, no read-modify-write sequence: the budget is 14 PRU cycles (200 MHz) per CLK7 half period.
@@ -22,7 +22,12 @@
 #define TERMn       (1 << 13)       /* PRU_TERMn */
 #define MEAS_WINDOWS 8              /* 8 x 5 ms */
 #define MEAS_CYCLES  1000000        /* 5 ms of PRU cycles */
-#define TERM_AT     9               /* E counter at which TERMn is asserted: a constant (a load from the shared RAM in the loop would make a pass as long as a CLK7 half period); 5-9 read the CIAs reliably, only 8 and 9 also land the writes */
+/* The E count at whose end TERMn goes low, one instruction after the echo of that falling edge of CLK7: one CLK7 before E falls. The GreenPAK's flops, clocked by the echo, see
+   TERMn at the next falling edge, where E falls; ASn goes high one CLK7 after that, for a write and for a read. The place matters to about 15 ns on either side (docs/buffee/BUS_INTERFACE.md):
+   earlier than the echo, the flops see it an edge sooner and a write ends as E falls, when the CIA is still taking the data; 20 ns after the echo, a read's ASn goes high a CLK7
+   later, one CLK7 before the next cycle may begin, and so short a gap does not arm the GreenPAK for that cycle: WAIT0 is never released and the bus hangs. The wait for this edge
+   has a copy of its own, without the tests for E's edges: TERM_AT is neither 5 nor 9. */
+#define TERM_AT     8
 
 void main(void) {
     volatile uint32_t* smem = (volatile uint32_t*)PRU_SHARED_MEM_ADDR;
@@ -95,10 +100,13 @@ void main(void) {
         "23: qbbs  31f, r31, 16        \n"           /* wait for CLK7 high, watching VPAn */
         "    qbbc  23b, r31, 4         \n"
         "    clr   r30, r30, 6         \n"           /* the echo (inverted) */
-        "    qbbs  30f, r31, 16        \n"           /* VPAn high: release (we are after a rising edge: wait for the falling edge) */
-        "    qbne  21b, %0, %1         \n"           /* TERMn low at E counter TERM_AT */
+        "    qbne  21b, %0, %1         \n"
+        "25: qbbs  30f, r31, 16        \n"           /* the falling edge that ends count TERM_AT: E does not change here, TERMn goes low right after the echo */
+        "    qbbs  25b, r31, 4         \n"
+        "    set   r30, r30, 6         \n"
         "    clr   r30, r30, 13        \n"
-        "    jmp   21b                 \n"
+        "    add   %0, %0, 1           \n"
+        "    jmp   23b                 \n"
         "30: set   r30, r30, 0         \n"           /* release VMA and TERMn; back to idle at the falling-edge wait */
         "    set   r30, r30, 13        \n"
         "    jmp   2b                  \n"
